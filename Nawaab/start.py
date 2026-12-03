@@ -27,6 +27,10 @@ logger = LOGGER(__name__)
 SUBSCRIPTION = os.environ.get('SUBSCRIPTION', 'https://graph.org/file/242b7f1b52743938d81f1.jpg')
 FREE_LIMIT_SIZE = 2 * 1024 * 1024 * 1024
 FREE_LIMIT_DAILY = 3
+# Flood-wait protection: after every BATCH_PAUSE_EVERY downloaded+uploaded files, pause BATCH_PAUSE_SECONDS
+# seconds (works in both As Bot and As User mode, every batch size: 500 / 800 / more files).
+BATCH_PAUSE_EVERY = 3
+BATCH_PAUSE_SECONDS = 3
 REACTIONS = [
     "👍", "❤️", "🔥", "🥰", "👏", "😁", "🤔", "🤯", "😱",
     "😢", "🎉", "🤩", "🙏", "👌", "🕊",
@@ -110,7 +114,7 @@ class script(object):
 <b>⏳ ETA:</b> <code>{eta}</code>
 </blockquote>
 """
-    CAPTION = f"""<b><a href="{CHANNEL_LINK}"></a></b>\n\n<b>⚜️ Powered By : <a href="{OWNER_LINK}">{CHANNEL_NAME} 😎</a></b>"""
+    CAPTION = f"""<b><a href="{CHANNEL_LINK}"></a></b>\n\n<b>⚜️ Powered By : <a href="https://t.me/TeamNawaab">{CHANNEL_NAME} 😎</a></b>"""
     LIMIT_REACHED = """<b>🚫 Daily Limit Exceeded</b>
 <b>Your 3 free saves for today have been used.</b>
 <i>Quota resets automatically after 24 hours from first download.</i>
@@ -692,6 +696,7 @@ async def save(client: Client, message: Message):
         bot_can_read = False   # the bot itself can read this public chat (so "empty" = really deleted)
         errors = []            # short reasons for the final summary (target-chat mode)
         stop_reason = None
+        files_since_pause = 0  # files handled since the last flood-protection pause
         cur = fromID
         status = None
         last_edit = 0.0
@@ -803,6 +808,12 @@ async def save(client: Client, message: Message):
                 break  # chat itself is not reachable / target cannot be written: stop instead of repeating the same error
             else:
                 skipped += 1
+            if result is not None:
+                # a file was really downloaded + uploaded (As Bot or As User): after every 3 files wait 3 seconds
+                files_since_pause += 1
+                if files_since_pause >= BATCH_PAUSE_EVERY:
+                    files_since_pause = 0
+                    await asyncio.sleep(BATCH_PAUSE_SECONDS)
             await asyncio.sleep(1)  # Turbo: shorter gap between consecutive saves
         else:
             cur = toID + 1
