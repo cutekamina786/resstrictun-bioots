@@ -3,6 +3,8 @@ from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from database.db import db
 from Nawaab.strings import COMMANDS_TXT
+from Nawaab.caption import build_caption
+import html as _html
 from config import OWNER_ID
 from Nawaab.targetchat import (
     parse_target_input, inspect_target, format_report, forget_preflight, esc,
@@ -275,19 +277,20 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
     elif data == "caption_btn":
         caption = await db.get_caption(user_id)
         if caption:
-            preview = caption.format(filename="Video_File_2024.mp4", size="1.2 GB")
+            preview = build_caption(caption, "Original caption of the post", "Video_File_2024.mp4", "1.2 GB") or ""
             text = (
                 f"<b>📝 Current Custom Caption</b>\n\n"
-                f"<code>{caption}</code>\n\n"
+                f"<code>{_html.escape(caption)}</code>\n\n"
                 f"<b>Preview:</b>\n{preview}\n\n"
-                "<i>Placeholders: {filename}, {size}</i>\n"
-                "<i>/set_caption &lt;text&gt; to change • /del_caption to remove</i>"
+                "<i>Placeholders: {original}, {no_original}, {filename}, {size}</i>\n"
+                "<i>/setcaption &lt;text&gt; to change • /del_caption to remove</i>"
             )
         else:
             text = (
                 "<b>📝 No Custom Caption Set</b>\n\n"
-                "<i>Use /set_caption &lt;text&gt; to set one.</i>\n"
-                "<i>Supports {filename} and {size} placeholders.</i>"
+                "<i>Your uploads use the original caption of each post.</i>\n"
+                "<i>Use /setcaption &lt;text&gt; to add an extra caption (original + extra).</i>\n"
+                "<i>Placeholders: {original}, {no_original}, {filename}, {size}</i>"
             )
         await callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(back_close), parse_mode=enums.ParseMode.HTML)
     elif data == "user_stats_btn":

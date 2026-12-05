@@ -16,7 +16,7 @@ HELP_TXT = """<b>🚀 Welcome to Nawaab Save Restricted Bot - Complete Guide</b>
 • The bot will save all files/media in the range.
 
 <b>3. Features</b>
-• Custom captions with {filename} & {size} placeholders
+• Original caption kept by default + optional extra caption ({original}, {filename}, {size})
 • Custom thumbnails
 • Auto-forward to your dump chat
 • Daily token system (3 saves/day for free users)
@@ -40,7 +40,7 @@ HELP_TXT = """<b>🚀 Welcome to Nawaab Save Restricted Bot - Complete Guide</b>
 <blockquote><b>/setchat &lt;chat_id&gt;</b> — Set dump chat (auto-forward saved files)</blockquote>
 <blockquote><b>/setchat clear</b> — Remove dump chat</blockquote>
 
-<blockquote><b>/set_caption &lt;text&gt;</b> — Set custom caption (use {filename} & {size})</blockquote>
+<blockquote><b>/setcaption &lt;text&gt;</b> — Extra caption added under the original (use {original}, {filename}, {size})</blockquote>
 <blockquote><b>/see_caption</b> — Preview current caption</blockquote>
 <blockquote><b>/del_caption</b> — Remove custom caption</blockquote>
 

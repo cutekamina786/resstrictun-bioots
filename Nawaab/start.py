@@ -21,6 +21,7 @@ from Nawaab.targetchat import (
     explain_error, dest_error_kind, preflight, user_preflight, pending_forward, fmt_wait,
     fwd_buttons, FWD_ASK, mode_label
 )
+from Nawaab.caption import original_html, build_caption, fit_caption, humansize
 import math
 from logger import LOGGER
 logger = LOGGER(__name__)
@@ -174,12 +175,36 @@ FILE_MEDIA_ATTR = {
 THUMB_TYPES = ("Video", "Document", "Animation", "VideoNote", "Audio")
 # messages that have no file: they are re-created by the bot, nothing to download
 NON_FILE_TYPES = ("Poll", "Contact", "Venue", "Location", "Dice")
+CAPTIONABLE_TYPES = ("Document", "Video", "Photo", "Audio", "Voice", "Animation")
+def caption_override(template, msg):
+    """Caption (HTML) for a post that is COPIED (not re-uploaded). None -> leave the post's own caption alone."""
+    if not template or msg is None or getattr(msg, "empty", False):
+        return None
+    mtype = get_message_type(msg)
+    if mtype not in CAPTIONABLE_TYPES:
+        return None
+    media = getattr(msg, FILE_MEDIA_ATTR[mtype], None)
+    fname = getattr(media, "file_name", None) or ""
+    size = humansize(getattr(media, "file_size", 0))
+    return build_caption(template, original_html(msg), fname, size) or ""
 async def copy_public_message(client, message, chat, msgid, dest=None):
     """Copy one post of a public channel/group. One retry on FloodWait / slow-mode.
     dest = target chat id from /setchat (None -> the user's own bot chat)."""
     kwargs = dict(chat_id=dest or message.chat.id, from_chat_id=chat, message_id=msgid)
     if not dest:
         kwargs["reply_to_message_id"] = message.id
+    # no custom caption -> Telegram keeps the ORIGINAL caption; custom caption -> original + extra caption
+    try:
+        _tpl = await db.get_caption(message.from_user.id)
+        if _tpl:
+            _src = await client.get_messages(chat, msgid)
+            _cap = caption_override(_tpl, _src)
+            if _cap is not None:
+                _cap, _is_html = fit_caption(_cap, 1024)
+                kwargs["caption"] = _cap
+                kwargs["parse_mode"] = enums.ParseMode.HTML if _is_html else enums.ParseMode.DISABLED
+    except Exception as _e:
+        logger.error(f"Custom caption for public copy skipped: {type(_e).__name__}: {_e}")
     try:
         return await client.copy_message(**kwargs)
     except Exception as e:
@@ -933,7 +958,15 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
     if copy_first and actor == "user":
         # public chat + As User: a direct copy by the account is the fastest "forward"
         try:
-            copied = await msg.copy(dest_id)
+            _copy_kw = {}
+            _tpl = await db.get_caption(message.from_user.id)
+            if _tpl:
+                _cap = caption_override(_tpl, msg)
+                if _cap is not None:
+                    _lim = 4096 if getattr(getattr(acc, "me", None), "is_premium", False) else 1024
+                    _cap, _is_html = fit_caption(_cap, _lim)
+                    _copy_kw = dict(caption=_cap, parse_mode=enums.ParseMode.HTML if _is_html else enums.ParseMode.DISABLED)
+            copied = await msg.copy(dest_id, **_copy_kw)
             if copied:
                 await db.add_traffic(message.from_user.id)
                 return True
@@ -1051,33 +1084,29 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
                         ph_path = await acc.download_media(_thumbs[0].file_id, file_name=f"{temp_dir}/thumb.jpg")
             except:
                 pass
+        # no custom caption -> ORIGINAL caption only; custom caption -> original + extra caption
         custom_caption = await db.get_caption(message.from_user.id)
-        if custom_caption:
-            final_caption = custom_caption.format(filename=file.split("/")[-1], size=humanbytes(file_size))
-        else:
-            final_caption = script.CAPTION.format(file_name=file.split("/")[-1])
-            if msg.caption:
-                # .html keeps the original formatting AND escapes characters like < > & (they used to break the upload)
-                try:
-                    _cap_html = msg.caption.html
-                except Exception:
-                    _cap_html = _html.escape(str(msg.caption))
-                final_caption += f"\n\n{_cap_html}"
+        final_caption = build_caption(custom_caption, original_html(msg), os.path.basename(file), humansize(file_size))
+        def _cap_for(snd):
+            _lim = 4096 if getattr(getattr(snd, "me", None), "is_premium", False) else 1024
+            _cap, _is_html = fit_caption(final_caption, _lim)
+            return _cap, (enums.ParseMode.HTML if _is_html else enums.ParseMode.DISABLED)
         async def do_send(snd, cid, **kw):
+            cap, pm = _cap_for(snd)
             if msg_type == "Document":
-                return await snd.send_document(cid, file, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"], **kw)
+                return await snd.send_document(cid, file, thumb=ph_path, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "Video":
-                return await snd.send_video(cid, file, duration=msg.video.duration, width=msg.video.width, height=msg.video.height, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"], **kw)
+                return await snd.send_video(cid, file, duration=msg.video.duration, width=msg.video.width, height=msg.video.height, thumb=ph_path, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "Audio":
-                return await snd.send_audio(cid, file, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"], **kw)
+                return await snd.send_audio(cid, file, thumb=ph_path, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "Photo":
-                return await snd.send_photo(cid, file, caption=final_caption, **kw)
+                return await snd.send_photo(cid, file, caption=cap, parse_mode=pm, **kw)
             elif msg_type == "Voice":
-                return await snd.send_voice(cid, file, duration=msg.voice.duration or 0, caption=final_caption, progress=progress, progress_args=[message, "up"], **kw)
+                return await snd.send_voice(cid, file, duration=msg.voice.duration or 0, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "VideoNote":
                 return await snd.send_video_note(cid, file, duration=msg.video_note.duration or 0, length=msg.video_note.length or 240, thumb=ph_path, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "Animation":
-                return await snd.send_animation(cid, file, duration=msg.animation.duration or 0, width=msg.animation.width or 0, height=msg.animation.height or 0, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"], **kw)
+                return await snd.send_animation(cid, file, duration=msg.animation.duration or 0, width=msg.animation.width or 0, height=msg.animation.height or 0, thumb=ph_path, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "Sticker":
                 return await snd.send_sticker(cid, file, **kw)
         delivered_by_copy = False
