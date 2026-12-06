@@ -75,11 +75,43 @@ class Database:
     async def remove_premium(self, id):
         await self.col.update_one({'id': int(id)}, {'$set': {'is_premium': False, 'premium_expiry': None}})
         logger.info(f"User {id} removed from premium")
-    async def check_premium(self, id):
-        user = await self.col.find_one({'id': int(id)})
-        if user and user.get('is_premium'):
-            return user.get('premium_expiry')
+    @staticmethod
+    def _premium_end(value):
+        """Stored premium expiry -> naive local datetime (None = permanent / unreadable).
+        A date-only value ("YYYY-MM-DD", from /add_premium) is valid until the END of that day."""
+        if value in (None, ""):
+            return None
+        try:
+            if isinstance(value, str):
+                value = value.strip()
+                if len(value) == 10:
+                    value = datetime.date.fromisoformat(value)
+                else:
+                    value = datetime.datetime.fromisoformat(value)
+            if isinstance(value, datetime.datetime):
+                return value.replace(tzinfo=None)
+            if isinstance(value, datetime.date):
+                return datetime.datetime.combine(value, datetime.time(23, 59, 59))
+        except Exception:
+            return None
         return None
+    async def check_premium(self, id):
+        """True while the premium is active (permanent or not expired). An expired premium is switched off here
+        (before, an expired premium kept unlimited access and a permanent one returned None)."""
+        user = await self.col.find_one({'id': int(id)})
+        if not user or not user.get('is_premium'):
+            return None
+        raw = user.get('premium_expiry')
+        end = self._premium_end(raw)
+        if raw in (None, "") or end is None:
+            return True                      # permanent premium
+        if datetime.datetime.now() >= end:
+            await self.col.update_one({'id': int(id)}, {'$set': {'is_premium': False, 'premium_expiry': None}})
+            return None
+        return True
+    async def set_alert_flag(self, id, field, value):
+        """Remembers for which expiry the 'expiring in 24h' alert was already sent."""
+        await self.col.update_one({'id': int(id)}, {'$set': {field: value}})
     async def get_premium_users(self):
         return self.col.find({'is_premium': True})
     # Auth Support (owner-granted temporary unlimited access)
