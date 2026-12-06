@@ -1,7 +1,7 @@
 # /batch - Premium bulk downloader (replaces the old "range link" system: https://t.me/c/123/10-20 is closed)
 #
-# Flow:  /batch  ->  starting link  ->  how many (1-200)  ->  download with 1/200, 2/200 ... progress
-#        -> "send /batch again" + the next link calculated automatically (start + count).
+# Flow:  /batch  ->  starting link  ->  how many (1-100)  ->  download with 1/100, 2/100 ... progress
+#        -> the next link is calculated automatically (start + count) and the next batch starts by itself after 11 s
 from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardRemove
 from database.db import db
@@ -13,7 +13,7 @@ from logger import LOGGER
 
 logger = LOGGER(__name__)
 
-BATCH_MAX = 200
+BATCH_MAX = 100
 
 
 @Client.on_message(filters.command(["batch"]) & filters.private)
@@ -132,6 +132,8 @@ async def handle_batch_input(client: Client, message: Message):
             f"<i>Batch mode is Premium: up to {BATCH_MAX} contents at one time because of Telegram limitations. "
             f"After {BATCH_MAX} downloads send /batch again, then the starting link after your last post "
             "(I will show you the exact link).</i>\n\n"
+            f"<b>🔄 Auto-Continue:</b> <i>when this batch is finished, the next batch (same number) starts automatically "
+            "after 11 seconds from the next link. Send /cancel to stop it, or send any new message to take over.</i>\n\n"
             "<i>Send /cancel to abort.</i>",
             parse_mode=enums.ParseMode.HTML
         )

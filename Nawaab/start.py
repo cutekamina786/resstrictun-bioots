@@ -68,7 +68,7 @@ class script(object):
 • Send the private link (e.g., <code>t.me/c/123...</code>).
 • Bot accesses content using your authenticated session.
 <blockquote><b>3️⃣ Batch Downloading Mode</b></blockquote>
-• <b>Premium only:</b> send <code>/batch</code>, then the starting link, then how many contents (1-200).
+• <b>Premium only:</b> send <code>/batch</code>, then the starting link, then how many contents (1-100).
 • Range links like <code>/10-20</code> are closed: one link = one post.
 <blockquote><b>🛑 Free User Limitations:</b></blockquote>
 • <b>Daily Quota:</b> 3 Files / 24 Hours
@@ -160,6 +160,100 @@ def _bot_can_try(chat):
     return time.time() - _BOT_BAD.get(chat, 0) > _BOT_BAD_TTL
 def _bot_mark_bad(chat):
     _BOT_BAD[chat] = time.time()
+# ---- /batch auto-continue: after a finished batch the next one starts by itself after AUTO_DELAY seconds ----
+AUTO_DELAY = 11
+AUTO_TICKS = (3, 6, 9, 11)          # live countdown: shown at 3s, 6s, 9s and 11s
+AUTO_STATE = {}                     # uid -> {"task", "msg", "next_link", "count"}   (only while the countdown runs)
+def stop_auto(uid):
+    """Stops a running auto-continue countdown. Returns its state (or None when nothing was running)."""
+    st = AUTO_STATE.pop(uid, None)
+    if st:
+        try:
+            st["task"].cancel()
+        except Exception:
+            pass
+    return st
+async def _auto_continue(client, message, kind, target, next_id, count, base, cd_msg):
+    uid = message.from_user.id
+    me = asyncio.current_task()
+    link = f"{base}{next_id}"
+    def txt(sec):
+        return (
+            "<b>🔄 Auto-Continue</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Next link:</b> <code>{_html.escape(link)}</code>\n"
+            f"<b>Contents:</b> <code>{count}</code>\n\n"
+            f"<b>⏱ Starting in:</b> <code>{sec}s / {AUTO_DELAY}s</code>\n\n"
+            "<i>Send /cancel to stop. Any other message or /batch also stops the auto start.</i>"
+        )
+    try:
+        prev = 0
+        for tick in AUTO_TICKS:
+            await asyncio.sleep(tick - prev)
+            prev = tick
+            if AUTO_STATE.get(uid, {}).get("task") is not me:
+                return
+            try:
+                await cd_msg.edit_text(txt(tick), parse_mode=enums.ParseMode.HTML)
+            except Exception:
+                pass
+        # countdown finished: remove this auto task from the system FIRST, then start a fresh task
+        if AUTO_STATE.get(uid, {}).get("task") is not me:
+            return
+        AUTO_STATE.pop(uid, None)
+        if batch_temp.IS_BATCH.get(uid) == False or uid in BATCH_STATE:
+            return                       # the user already started something else
+        if not await db.has_unlimited_access(uid):
+            try:
+                await cd_msg.edit_text("<b>🔒 Auto-Continue Stopped</b>\n<i>Your premium is not active any more.</i>", parse_mode=enums.ParseMode.HTML)
+            except Exception:
+                pass
+            return
+        try:
+            await cd_msg.edit_text(f"<b>🚀 Starting the next {count} contents...</b>\n<code>{_html.escape(link)}</code>", parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
+        await process_links(client, message, kind, target, next_id, next_id + count - 1, batch_mode=True, base=base)
+    except asyncio.CancelledError:
+        return
+    except Exception as e:
+        logger.error(f"Auto-continue failed: {type(e).__name__}: {e}")
+        if AUTO_STATE.get(uid, {}).get("task") is me:
+            AUTO_STATE.pop(uid, None)
+async def start_auto_continue(client, message, kind, target, next_id, count, base):
+    uid = message.from_user.id
+    stop_auto(uid)
+    link = f"{base}{next_id}"
+    try:
+        cd_msg = await message.reply_text(
+            "<b>🔄 Auto-Continue</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Next link:</b> <code>{_html.escape(link)}</code>\n"
+            f"<b>Contents:</b> <code>{count}</code>\n\n"
+            f"<b>⏱ Starting in:</b> <code>0s / {AUTO_DELAY}s</code>\n\n"
+            "<i>Send /cancel to stop. Any other message or /batch also stops the auto start.</i>",
+            parse_mode=enums.ParseMode.HTML
+        )
+    except Exception:
+        return
+    task = asyncio.create_task(_auto_continue(client, message, kind, target, next_id, count, base, cd_msg))
+    AUTO_STATE[uid] = {"task": task, "msg": cd_msg, "next_link": link, "count": count}
+_CANCEL_RE = re.compile(r"(?i)^(/cancel(@\w+)?|❌\s*cancel)$")
+@Client.on_message(filters.private & filters.incoming, group=-5)
+async def _auto_continue_watch(client: Client, message: Message):
+    """Any message of the user (a link, /batch, a command...) stops a running auto-continue countdown.
+    /cancel is handled by send_cancel (it also tells the user how to continue manually)."""
+    uid = getattr(getattr(message, "from_user", None), "id", None)
+    if uid is None or uid not in AUTO_STATE:
+        return
+    if _CANCEL_RE.match((message.text or "").strip()):
+        return
+    st = stop_auto(uid)
+    if st:
+        try:
+            await st["msg"].edit_text("<b>🛑 Auto-Continue Stopped</b>\n<i>You sent a new message, so the automatic start was cancelled.</i>", parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
 def get_message_type(msg):
     if getattr(msg, 'document', None): return "Document"
     if getattr(msg, 'video', None): return "Video"
@@ -649,6 +743,20 @@ async def send_plan(client: Client, message: Message):
 @Client.on_message(filters.command(["cancel"]) | (filters.private & filters.regex(r"(?i)^❌\s*cancel$")))
 async def send_cancel(client: Client, message: Message):
     user_id = message.from_user.id
+    auto = stop_auto(user_id)
+    if auto is not None:
+        # the 11-second auto-continue countdown was running
+        try:
+            await auto["msg"].edit_text("<b>🛑 Auto-Continue Cancelled</b>", parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
+        return await message.reply_text(
+            "<b>Cancelled ✖️</b>\n<i>The automatic start was stopped.</i>\n\n"
+            "<b>To continue manually, send /batch and then this link:</b>\n"
+            f"<code>{_html.escape(auto['next_link'])}</code>",
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=ReplyKeyboardRemove()
+        )
     if BATCH_STATE.pop(user_id, None) is not None:
         # /batch was waiting for a link or a number
         return await message.reply_text(
@@ -711,7 +819,7 @@ async def save(client: Client, message: Message):
                 "<b>🚫 Range Links Are Closed</b>\n\n"
                 "<i>Send ONE post link at a time, e.g.</i> <code>https://t.me/channel/123</code>\n\n"
                 "<b>Need bulk downloading?</b> Use /batch <i>(Premium)</i> - send the starting link and "
-                "how many contents you want (up to 200).",
+                "how many contents you want (up to 100).",
                 parse_mode=enums.ParseMode.HTML
             )
         kind, target, fromID, toID = parse_telegram_link(message.text)
@@ -833,6 +941,7 @@ async def process_links(client: Client, message: Message, kind, target, fromID, 
         status = await message.reply_text(status_text("📦 Batch Started" if batch_mode else "📤 Forwarding Started", 0), parse_mode=enums.ParseMode.HTML)
     for msgid in range(fromID, toID + 1):
         cur = msgid
+        state = None
         if batch_temp.IS_BATCH.get(uid):
             break
         if status is not None:
@@ -875,34 +984,53 @@ async def process_links(client: Client, message: Message, kind, target, fromID, 
             elif state == "empty" and bot_can_read:
                 skipped += 1
                 continue                     # bot reads this chat fine, so this id is really deleted
+            elif state in ("empty", "error") and not bot_can_read:
+                # A public CHANNEL is always readable by the bot, so an empty id there is simply a deleted post:
+                # no login / join needed. (Only private channels and groups need the account.)
+                try:
+                    _c = await client.get_chat(target)
+                    if str(getattr(_c.type, "name", _c.type)).upper() == "CHANNEL":
+                        bot_can_read = True
+                        skipped += 1
+                        continue
+                except Exception:
+                    pass
             # "empty" first-time / "error": the bot cannot read this chat (typical for groups the
             # bot has not joined) -> let the logged-in account fetch it (download & upload flow)
-        user_data = await db.get_session(uid)
-        if user_data is None:
-            await message.reply(
-                "<b>🔒 Authentication Required</b>\n\n"
-                "<i>Access to this content requires login.</i>\n"
-                "<i>Use /login to securely authorize your account.</i>",
-                parse_mode=enums.ParseMode.HTML
-            )
-            notified = True
-            stop_reason = "Login required to read this content. Use /login."
-            break
-        try:
-            acc = await get_account(uid, user_data)     # reused connection (no new session per message)
-        except Exception as e:
-            await message.reply(f"<b>❌ Authentication Failed</b>\n\n<i>Your session may have expired. Please /logout and /login again.</i>\n<code>{e}</code>", parse_mode=enums.ParseMode.HTML)
-            notified = True
-            stop_reason = "Your login session is not valid. Use /logout and /login again."
-            break
-        mark_account(uid, True)
-        try:
+        result = "need_login"
+        if state == "ok" and not as_user_mode:
+            # The bot can read this public chat (the copy was just blocked, e.g. protected content):
+            # the BOT downloads + uploads it itself. No login, no join needed.
             result = await handle_restricted_content(
-                client, acc, message, target, msgid, dest_chat, errors,
-                as_user=as_user_mode, copy_first=(as_user_mode and is_public_link)
+                client, None, message, target, msgid, dest_chat, errors, as_user=False, copy_first=False
             )
-        finally:
-            mark_account(uid, False)
+        if result == "need_login":
+            user_data = await db.get_session(uid)
+            if user_data is None:
+                await message.reply(
+                    "<b>🔒 Authentication Required</b>\n\n"
+                    "<i>Access to this content requires login.</i>\n"
+                    "<i>Use /login to securely authorize your account.</i>",
+                    parse_mode=enums.ParseMode.HTML
+                )
+                notified = True
+                stop_reason = "Login required to read this content. Use /login."
+                break
+            try:
+                acc = await get_account(uid, user_data)     # reused connection (no new session per message)
+            except Exception as e:
+                await message.reply(f"<b>❌ Authentication Failed</b>\n\n<i>Your session may have expired. Please /logout and /login again.</i>\n<code>{e}</code>", parse_mode=enums.ParseMode.HTML)
+                notified = True
+                stop_reason = "Your login session is not valid. Use /logout and /login again."
+                break
+            mark_account(uid, True)
+            try:
+                result = await handle_restricted_content(
+                    client, acc, message, target, msgid, dest_chat, errors,
+                    as_user=as_user_mode, copy_first=(as_user_mode and is_public_link)
+                )
+            finally:
+                mark_account(uid, False)
         if result is True:
             delivered += 1
         elif result in ("notified", "failed"):
@@ -927,7 +1055,8 @@ async def process_links(client: Client, message: Message, kind, target, fromID, 
     else:
         cur = toID + 1
     was_cancelled = batch_temp.IS_BATCH.get(uid) is True and stop_reason is None
-    batch_temp.IS_BATCH[uid] = True
+    batch_temp.IS_BATCH[uid] = True      # this task is finished and removed from the system (no "still running" flag)
+    auto_next = bool(batch_mode and base and not stop_reason and not was_cancelled and delivered > 0)
     done = min(max(cur - fromID, 0), total)
     if status is not None:
         if stop_reason:
@@ -959,6 +1088,11 @@ async def process_links(client: Client, message: Message, kind, target, fromID, 
             if stop_reason or was_cancelled:
                 text += (f"\n\n<b>▶️ To continue, send /batch and then this link:</b>\n"
                          f"<code>{_html.escape(base)}{cur}</code>")
+            elif auto_next:
+                text += (f"\n\n<b>✅ {total}/{total} - All done!</b>\n"
+                         f"<b>🔄 Auto-continue is ON:</b> the next {total} contents start automatically in {AUTO_DELAY} seconds from this link:\n"
+                         f"<code>{_html.escape(base)}{toID + 1}</code>\n"
+                         "<i>Send /cancel to stop. You can also send another link or /batch to take over.</i>")
             else:
                 text += (f"\n\n<b>✅ {total}/{total} - All done!</b>\n"
                          "<i>To extract more content send /batch again, then this link:</i>\n"
@@ -978,6 +1112,19 @@ async def process_links(client: Client, message: Message, kind, target, fromID, 
             )
         except Exception:
             pass
+    if auto_next:
+        await start_auto_continue(client, message, kind, target, toID + 1, total, base)
+class _BotAsAccount:
+    """Lets handle_restricted_content run with the BOT only (public chats the bot can read: no login needed)."""
+    def __init__(self, client):
+        self._c = client
+        self.me = getattr(client, "me", None)
+    async def get_messages(self, *a, **k):
+        return await self._c.get_messages(*a, **k)
+    async def get_chat(self, *a, **k):
+        return await self._c.get_chat(*a, **k)
+    async def download_media(self, *a, **k):
+        return await self._c.download_media(*a, **k)
 async def handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid, dest=None, report=None, as_user=False, copy_first=False):
     """Download with the BOT (logged-in account only as fallback for chats the bot cannot read) and upload with the BOT.
     dest   -> target chat id from /setchat (content goes there; progress stays in the user's chat)
@@ -985,7 +1132,11 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
     copy_first -> (as_user + public link) try a direct copy with the account before download & upload
     report -> list that receives short error reasons
     Returns: True delivered | False fatal (stop the range) | "notified" failed + user was told |
-             "failed" failed (recorded in report) | None nothing to send (deleted / service)"""
+             "failed" failed (recorded in report) | None nothing to send (deleted / service) |
+             "need_login" (acc=None only) the bot cannot download it itself -> retry with the logged-in account"""
+    bot_only = acc is None            # public chat the bot can read: no login / account needed
+    if bot_only:
+        acc = _BotAsAccount(client)
     dest_id = dest or message.chat.id
     actor = "user" if (as_user and dest) else "bot"
     sender = acc if actor == "user" else client      # who posts into the target chat
@@ -1128,6 +1279,14 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
                 _bot_mark_bad(chat_target)
         # 2) Fallback (private channels / groups the bot is not in): the account only DOWNLOADS (it never uploads).
         #    A Telegram flood wait is waited out automatically and the task continues.
+        if not file and bot_only:
+            # the bot could not download this one itself -> the caller asks for the login (account fallback)
+            if os.path.exists(temp_dir): shutil.rmtree(temp_dir)
+            try:
+                await smsg.delete()
+            except Exception:
+                pass
+            return "need_login"
         if not file:
             for _attempt in range(8):
                 try:
