@@ -9,6 +9,7 @@ from database.db import db
 from config import OWNER_ID, OWNER_LINK
 from datetime import date, datetime, timedelta, timezone, time as dtime
 from logger import LOGGER
+from Nawaab.premium_alerts import notify_granted, notify_removed
 
 logger = LOGGER(__name__)
 
@@ -243,6 +244,8 @@ async def add_premium_admin(client: Client, message: Message):
             f"<b>Duration:</b> {duration_text}",
             parse_mode=enums.ParseMode.HTML
         )
+        if not await notify_granted(client, user_id):
+            await message.reply_text("<i>ℹ️ The user could not be notified in DM (they may not have started the bot).</i>", parse_mode=enums.ParseMode.HTML)
 
     except ValueError:
         await message.reply_text("❌ <b>Error:</b> User ID and Days must be numbers.", parse_mode=enums.ParseMode.HTML)
@@ -260,6 +263,8 @@ async def remove_premium_admin(client: Client, message: Message):
         user_id = int(message.command[1])
         await db.remove_premium(user_id)
         await message.reply_text(f"✅ Premium removed from <code>{user_id}</code>.")
+        if not await notify_removed(client, user_id):
+            await message.reply_text("<i>ℹ️ The user could not be notified in DM.</i>", parse_mode=enums.ParseMode.HTML)
     except Exception as e:
         await message.reply_text(f"Error: {e}")
 
@@ -295,6 +300,8 @@ async def add_auth_cmd(client: Client, message: Message):
             f"<b>Expires:</b> <code>{_fmt_ist(_to_ist(expiry_dt))}</code>",
             parse_mode=enums.ParseMode.HTML
         )
+        if not await notify_granted(client, user_id):
+            await message.reply_text("<i>ℹ️ The user could not be notified in DM (they may not have started the bot).</i>", parse_mode=enums.ParseMode.HTML)
     except ValueError:
         await message.reply_text("❌ <b>Error:</b> User ID and days must be numbers.", parse_mode=enums.ParseMode.HTML)
     except Exception as e:
@@ -314,6 +321,8 @@ async def remove_auth_cmd(client: Client, message: Message):
             f"<b>✅ Auth Access Removed</b>\n\n<b>User ID:</b> <code>{user_id}</code>",
             parse_mode=enums.ParseMode.HTML
         )
+        if not await notify_removed(client, user_id):
+            await message.reply_text("<i>ℹ️ The user could not be notified in DM.</i>", parse_mode=enums.ParseMode.HTML)
     except ValueError:
         await message.reply_text("❌ <b>Error:</b> User ID must be a number.", parse_mode=enums.ParseMode.HTML)
     except Exception as e:

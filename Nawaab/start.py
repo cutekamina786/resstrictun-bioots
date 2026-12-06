@@ -68,8 +68,8 @@ class script(object):
 • Send the private link (e.g., <code>t.me/c/123...</code>).
 • Bot accesses content using your authenticated session.
 <blockquote><b>3️⃣ Batch Downloading Mode</b></blockquote>
-• Initiate with <code>/batch</code> for multiple files.
-• Follow interactive prompts for seamless processing.
+• <b>Premium only:</b> send <code>/batch</code>, then the starting link, then how many contents (1-200).
+• Range links like <code>/10-20</code> are closed: one link = one post.
 <blockquote><b>🛑 Free User Limitations:</b></blockquote>
 • <b>Daily Quota:</b> 3 Files / 24 Hours
 • <b>File Size Cap:</b> 2GB Maximum
@@ -149,6 +149,17 @@ def TimeFormatter(milliseconds: int) -> str:
     return tmp[:-2] if tmp else "0s"
 class batch_temp(object):
     IS_BATCH = {}
+# /batch input state per user: {"step": "link" | "count", ...}  (handled in Nawaab/batch.py)
+BATCH_STATE = {}
+# Flood protection: the BOT downloads whenever it can read the chat. The logged-in account is only the fallback
+# for chats the bot cannot read (private channels / groups it is not in) - it never uploads anything.
+_BOT_BAD = {}                 # chat -> time when the bot could not read/download it (do not try again for a while)
+_BOT_BAD_TTL = 900
+FLOOD_AUTO_WAIT_MAX = 2 * 3600    # a Telegram flood wait up to 2 hours is waited out automatically (no stop)
+def _bot_can_try(chat):
+    return time.time() - _BOT_BAD.get(chat, 0) > _BOT_BAD_TTL
+def _bot_mark_bad(chat):
+    _BOT_BAD[chat] = time.time()
 def get_message_type(msg):
     if getattr(msg, 'document', None): return "Document"
     if getattr(msg, 'video', None): return "Video"
@@ -239,7 +250,7 @@ async def ensure_account_me(acc, user_data):
 # A reused client creates those media sessions once and keeps them.
 # --------------------------------------------------------------------------------------
 _ACC_POOL = {}        # uid -> {"acc", "key", "last", "busy"}
-_ACC_IDLE = 600       # disconnect an account that was idle for 10 minutes
+_ACC_IDLE = 1800      # keep the account connection (and its media sessions) for 30 idle minutes
 _pool_lock = asyncio.Lock()
 _reaper_task = None
 _bg_tasks = set()
@@ -309,18 +320,41 @@ def _flood_seconds(e):
         return int(getattr(e, "value", 0) or 0)
     except Exception:
         return 0
-async def _delete_later(client, chat_id, message_id, delay=1.5):
+async def _delete_later(client, chat_id, message_id, delay=2):
     await asyncio.sleep(delay)
     try:
         await client.delete_messages(chat_id, message_id)
     except Exception:
         pass
+async def _auto_wait(smsg, message, seconds):
+    """Waits out a Telegram flood wait and then the task continues by itself (instead of stopping the whole batch).
+    /cancel stops it at any moment."""
+    uid = message.from_user.id
+    end = time.time() + int(seconds) + 2
+    last_edit = 0.0
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            return
+        if batch_temp.IS_BATCH.get(uid):
+            raise Exception("Cancelled")
+        if time.time() - last_edit >= 60:
+            last_edit = time.time()
+            try:
+                await smsg.edit(
+                    "<b>⏳ Telegram Flood Wait</b>\n"
+                    f"<i>Telegram asked to wait</i> <b>{fmt_wait(int(left))}</b>.\n"
+                    "<i>The task continues automatically after that. Send /cancel to stop it.</i>",
+                    parse_mode=enums.ParseMode.HTML)
+            except Exception:
+                pass
+        await asyncio.sleep(min(10, left))
 async def find_user_side_message(acc, bot_username, bot_msg, attr):
     """A private chat has different message ids for the two sides, so the id the bot got is NOT the id
     the user's account sees. Find the same file in the account's own chat with the bot."""
     want = getattr(getattr(bot_msg, attr, None), "file_unique_id", None)
     newest_same_type = None
-    for attempt in range(4):
+    for attempt in range(6):
         newest_same_type = None
         async for m in acc.get_chat_history(bot_username, limit=15):
             media = getattr(m, attr, None)
@@ -338,43 +372,50 @@ async def find_user_side_message(acc, bot_username, bot_msg, attr):
     except Exception:
         pass
     return None
-async def upload_by_bot_then_copy(client, acc, message, dest_id, do_send, msg_type):
-    """As User delivery without a second upload:
-       1) the BOT uploads the file into the user's own bot chat (progress shown there),
-       2) the user's ACCOUNT copies that message into the target chat (so it is posted as the user),
-       3) the bot's copy is auto-deleted 1-2 seconds later.
-    True = delivered. False = could not be done -> caller falls back to a direct upload by the account.
-    Target-chat problems (no rights, blocked content, flood) are raised."""
+async def upload_then_forward(client, acc, message, dest_id, do_send, msg_type, as_user):
+    """Target chat is set. Everything is done by the BOT first:
+       1) the BOT uploads the file into the user's own bot chat (progress is shown there),
+       2) 2 seconds later it is forwarded into the target chat  - As Bot: the bot copies it (server side, no 2nd upload)
+                                                                 - As User: the logged-in account copies it,
+       3) 2 seconds after the forward the bot's copy in the bot chat is deleted automatically.
+       The user's account never downloads / uploads a file here. Target-chat problems are raised to the caller."""
     attr = FILE_MEDIA_ATTR[msg_type]
-    try:
-        bot_msg = await do_send(client, message.chat.id, disable_notification=True)
-    except Exception as e:
-        if batch_temp.IS_BATCH.get(message.from_user.id) or "Cancelled" in str(e):
-            raise
-        logger.error(f"Bot upload to the user chat failed, using direct upload: {type(e).__name__}: {e}")
-        return False
+    bot_msg = await do_send(client, message.chat.id, disable_notification=True)
     if not bot_msg:
-        return False
+        raise RuntimeError("The bot upload did not return a message.")
     try:
-        username = getattr(getattr(client, "me", None), "username", None)
-        if not username:
-            username = getattr(await client.get_me(), "username", None)
-        if not username:
-            return False
-        user_msg_id = await find_user_side_message(acc, username, bot_msg, attr)
-        if not user_msg_id:
-            logger.error("Could not find the uploaded file in the account's chat with the bot, using direct upload")
-            return False
-        try:
-            await acc.copy_message(dest_id, username, user_msg_id)
-        except Exception as e:
-            if dest_error_kind(e, True) in ("fatal", "content") or _is_flood(e):
-                raise
-            logger.error(f"Account copy failed, using direct upload: {type(e).__name__}: {e}")
-            return False
-        return True
+        await asyncio.sleep(2)
+        if not as_user:
+            for _try in (1, 2):
+                try:
+                    await client.copy_message(dest_id, message.chat.id, bot_msg.id)
+                    break
+                except Exception as e:
+                    if _is_flood(e) and _try == 1 and _flood_seconds(e) <= 120:
+                        await asyncio.sleep(_flood_seconds(e) + 1)
+                        continue
+                    raise
+        else:
+            username = getattr(getattr(client, "me", None), "username", None)
+            if not username:
+                username = getattr(await client.get_me(), "username", None)
+            if not username:
+                raise RuntimeError("Could not read the bot username for the As User forward.")
+            user_msg_id = await find_user_side_message(acc, username, bot_msg, attr)
+            if not user_msg_id:
+                raise RuntimeError("Could not find the uploaded file in your account's chat with the bot (As User forward).")
+            for _try in (1, 2):
+                try:
+                    await acc.copy_message(dest_id, username, user_msg_id)
+                    break
+                except Exception as e:
+                    if _is_flood(e) and _try == 1 and _flood_seconds(e) <= 120:
+                        await asyncio.sleep(_flood_seconds(e) + 1)
+                        continue
+                    raise
     finally:
-        t = asyncio.create_task(_delete_later(client, message.chat.id, bot_msg.id))
+        # delete the bot's copy 2 seconds after the forward (also when the forward failed)
+        t = asyncio.create_task(_delete_later(client, message.chat.id, bot_msg.id, 2))
         _bg_tasks.add(t)
         t.add_done_callback(_bg_tasks.discard)
 async def probe_message(client, chat, msgid):
@@ -446,23 +487,33 @@ def parse_telegram_link(text):
               or username (str) for public/batch
     Returns (None, None, None, None) if no recognizable link is found.
     """
+    # Range links (a-b) are closed: the end id is ignored, one link = one post. Bulk = /batch (Premium).
     m = TME_PRIVATE_RE.search(text)
     if m:
         channel_id = int("-100" + m.group(1))
         from_id = int(m.group(2))
-        to_id = int(m.group(3)) if m.group(3) else from_id
-        return "private", channel_id, from_id, to_id
+        return "private", channel_id, from_id, from_id
     m = TME_BATCH_RE.search(text)
     if m:
         from_id = int(m.group(2))
-        to_id = int(m.group(3)) if m.group(3) else from_id
-        return "batch", m.group(1), from_id, to_id
+        return "batch", m.group(1), from_id, from_id
     m = TME_PUBLIC_RE.search(text)
     if m and m.group(1) not in ("c", "b"):
         from_id = int(m.group(2))
-        to_id = int(m.group(3)) if m.group(3) else from_id
-        return "public", m.group(1), from_id, to_id
+        return "public", m.group(1), from_id, from_id
     return None, None, None, None
+_RANGE_RE = re.compile(r"https?://t\.me/\S*?/\d+-\d+")
+def link_has_range(text):
+    return bool(_RANGE_RE.search(text or ""))
+def link_base(text):
+    """The link without the final message id: https://t.me/TeamNawaab/65 -> https://t.me/TeamNawaab/
+    (keeps topic ids of forum groups: https://t.me/c/123/5/77 -> https://t.me/c/123/5/)"""
+    for rx in (TME_PRIVATE_RE, TME_BATCH_RE, TME_PUBLIC_RE):
+        m = rx.search(text or "")
+        if m:
+            full = m.group(0)
+            return full[: full.rfind("/") + 1]
+    return None
 async def downstatus(client, statusfile, message, chat):
     while not os.path.exists(statusfile):
         await asyncio.sleep(3)
@@ -598,6 +649,13 @@ async def send_plan(client: Client, message: Message):
 @Client.on_message(filters.command(["cancel"]) | (filters.private & filters.regex(r"(?i)^❌\s*cancel$")))
 async def send_cancel(client: Client, message: Message):
     user_id = message.from_user.id
+    if BATCH_STATE.pop(user_id, None) is not None:
+        # /batch was waiting for a link or a number
+        return await message.reply_text(
+            "<b>Cancelled ✖️</b>\n<i>Don't worry, use /Batch again for bulk downloading.</i>",
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=ReplyKeyboardRemove()
+        )
     was_running = batch_temp.IS_BATCH.get(user_id) == False
     batch_temp.IS_BATCH[user_id] = True
     await message.reply_text(
@@ -630,6 +688,10 @@ async def settings_panel(client, callback_query):
     )
 @Client.on_message(filters.text & filters.private & ~filters.regex("^/"))
 async def save(client: Client, message: Message):
+    if message.from_user.id in BATCH_STATE:
+        # the user is inside /batch: this text is the starting link or the number of contents
+        from Nawaab.batch import handle_batch_input
+        return await handle_batch_input(client, message)
     if "https://t.me/" in message.text:
        
         is_limit_reached = await db.check_limit(message.from_user.id)
@@ -644,6 +706,14 @@ async def save(client: Client, message: Message):
        
         if batch_temp.IS_BATCH.get(message.from_user.id) == False:
             return await message.reply_text("<b>⚠️ A Task is Currently Processing.</b>\n<i>Please wait for completion or use /cancel to stop.</i>", parse_mode=enums.ParseMode.HTML)
+        if link_has_range(message.text):
+            return await message.reply_text(
+                "<b>🚫 Range Links Are Closed</b>\n\n"
+                "<i>Send ONE post link at a time, e.g.</i> <code>https://t.me/channel/123</code>\n\n"
+                "<b>Need bulk downloading?</b> Use /batch <i>(Premium)</i> - send the starting link and "
+                "how many contents you want (up to 200).",
+                parse_mode=enums.ParseMode.HTML
+            )
         kind, target, fromID, toID = parse_telegram_link(message.text)
         if kind is None:
             batch_temp.IS_BATCH[message.from_user.id] = True
@@ -654,239 +724,262 @@ async def save(client: Client, message: Message):
                 "<code>https://t.me/c/1234567890/123</code>",
                 parse_mode=enums.ParseMode.HTML
             )
-        uid = message.from_user.id
-        # ---------- Target chat (/setchat): content goes THERE, progress/errors stay in this bot chat ----------
-        dest_chat = None
-        dest_title = None
-        fwd_mode = None        # "bot" | "user" (only when a target chat is set)
-        try:
-            dump_id = await db.get_dump_chat(uid)
-        except Exception:
-            dump_id = None
-        if dump_id:
-            fwd_mode = await db.get_forward_mode(uid)
-            if fwd_mode not in ("bot", "user"):
-                # first time with a target chat: ask how to forward (saved globally, change with /setforwarding)
-                waiting = pending_forward.get(uid)
-                if waiting is not None and time.time() - waiting["ts"] > 600:
-                    waiting = None      # the old question is stale (10+ min): ask again
-                if waiting is not None:
-                    if len(waiting["msgs"]) < 10:
-                        waiting["msgs"].append(message)
-                    return await message.reply_text(
-                        "<b>⏳ Waiting for your choice</b>\n<i>Tap <b>As Bot</b> or <b>As User</b> on the question above. "
-                        "This link will be processed right after.</i>",
-                        parse_mode=enums.ParseMode.HTML
-                    )
-                pending_forward[uid] = {"ts": time.time(), "msgs": [message]}
-                return await message.reply_text(FWD_ASK, reply_markup=fwd_buttons("fwdp"), parse_mode=enums.ParseMode.HTML)
-            if fwd_mode == "bot":
-                pre = await preflight(client, dump_id)
-                who_txt = "the bot"
-            else:
-                user_session = await db.get_session(uid)
-                if user_session is None:
-                    return await message.reply_text(
-                        "<b>🔒 Login Required For \"As User\"</b>\n"
-                        "━━━━━━━━━━━━━━━━━━\n"
-                        "<i>Your forwarding mode is As User, but you are not logged in.</i>\n\n"
-                        "<i>Use /login, or switch with /setforwarding.</i>",
-                        parse_mode=enums.ParseMode.HTML
-                    )
-                pre = await user_preflight(uid, user_session, dump_id)
-                who_txt = "your account"
-            if not pre["ok"]:
-                reasons = "\n".join(f"• {_html.escape(x)}" for x in pre["problems"]) or "• The target chat is not reachable."
+        await process_links(client, message, kind, target, fromID, toID)
+async def process_links(client: Client, message: Message, kind, target, fromID, toID, batch_mode=False, base=None):
+    """Runs one link (fromID == toID) or, for /batch, fromID..toID. Shared by save() and /batch."""
+    uid = message.from_user.id
+    # ---------- Target chat (/setchat): content goes THERE, progress/errors stay in this bot chat ----------
+    dest_chat = None
+    dest_title = None
+    fwd_mode = None        # "bot" | "user" (only when a target chat is set)
+    try:
+        dump_id = await db.get_dump_chat(uid)
+    except Exception:
+        dump_id = None
+    if dump_id:
+        fwd_mode = await db.get_forward_mode(uid)
+        if fwd_mode not in ("bot", "user"):
+            if batch_mode:
                 return await message.reply_text(
-                    f"<b>❌ Cannot Forward ({mode_label(fwd_mode)})</b>\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    f"<b>Chat ID:</b> <code>{dump_id}</code>\n\n"
-                    f"{reasons}\n\n"
-                    f"<i>Nothing was forwarded. Make sure {who_txt} is an admin there with 'Post Messages', "
-                    "then send the link again. You can also switch with /setforwarding, use /setchat to pick another chat, "
-                    "or /setchat clear to receive files here.</i>",
+                    "<b>📤 Choose Forwarding Mode First</b>\n\n"
+                    "<i>Your target chat is set but no forwarding mode is chosen. Use /setforwarding "
+                    "(As Bot / As User), then send /batch again.</i>",
                     parse_mode=enums.ParseMode.HTML
                 )
-            dest_chat = pre["chat_id"]
-            dest_title = pre["title"] or str(dest_chat)
-        as_user_mode = fwd_mode == "user" and dest_chat is not None
-        batch_temp.IS_BATCH[uid] = False
-        is_private_link = kind == "private"
-        is_public_link = kind == "public"
-        total = toID - fromID + 1
-        delivered = 0          # really delivered
-        failed = 0             # tried but failed
-        skipped = 0            # deleted / service messages
-        notified = False       # an error / info message was already shown to the user
-        bot_can_read = False   # the bot itself can read this public chat (so "empty" = really deleted)
-        errors = []            # short reasons for the final summary (target-chat mode)
-        stop_reason = None
-        files_since_pause = 0  # files handled since the last flood-protection pause
-        cur = fromID
-        status = None
-        last_edit = 0.0
-        def status_text(head, done):
-            return (
-                f"<b>{head}</b>\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                f"<b>Target:</b> {_html.escape(str(dest_title))}\n"
-                f"<b>Mode:</b> {mode_label(fwd_mode)}\n"
-                f"<b>Progress:</b> <code>{done}/{total}</code>\n"
-                f"<b>✅ Forwarded:</b> <code>{delivered}</code>   "
-                f"<b>❌ Failed:</b> <code>{failed}</code>   "
-                f"<b>⏭ Skipped:</b> <code>{skipped}</code>"
-            )
-        async def refresh(text, force=False):
-            nonlocal last_edit
-            if status is None:
-                return
-            now = time.time()
-            if not force and now - last_edit < 3:
-                return
-            last_edit = now
-            try:
-                await status.edit_text(text, parse_mode=enums.ParseMode.HTML)
-            except Exception:
-                pass
-        if dest_chat:
-            status = await message.reply_text(status_text("📤 Forwarding Started", 0), parse_mode=enums.ParseMode.HTML)
-        for msgid in range(fromID, toID + 1):
-            cur = msgid
-            if batch_temp.IS_BATCH.get(uid):
-                break
-            if dest_chat:
-                await refresh(status_text("📤 Forwarding...", msgid - fromID))
-            if is_public_link and not as_user_mode:
-                # Public channel OR public group (users' messages + anonymous/"as group" messages)
-                sent = None
-                try:
-                    sent = await copy_public_message(client, message, target, msgid, dest_chat)
-                except Exception as e:
-                    if _is_flood(e) and _flood_seconds(e) > 90:
-                        stop_reason = explain_error(e)
-                        notified = True
-                        if not dest_chat:
-                            await message.reply_text(f"<b>⏳ Telegram Flood Wait</b>\n<i>Please try again in {fmt_wait(_flood_seconds(e))}.</i>", parse_mode=enums.ParseMode.HTML)
-                        break
-                    kind_ = dest_error_kind(e) if dest_chat else None
-                    if kind_ == "fatal":
-                        stop_reason = explain_error(e)
-                        break
-                    if kind_ == "content":
-                        failed += 1
-                        errors.append(f"#{msgid}: {explain_error(e)}")
-                        continue
-                if sent:
-                    bot_can_read = True
-                    delivered += 1
-                    await db.add_traffic(uid)
-                    await asyncio.sleep(1)
-                    continue
-                state = await probe_message(client, target, msgid)
-                if state == "service":
-                    skipped += 1
-                    continue                     # real service message: nothing to forward
-                if state == "ok":
-                    bot_can_read = True          # readable but not copyable (protected) -> login flow below
-                elif state == "empty" and bot_can_read:
-                    skipped += 1
-                    continue                     # bot reads this chat fine, so this id is really deleted
-                # "empty" first-time / "error": the bot cannot read this chat (typical for groups the
-                # bot has not joined) -> let the logged-in account fetch it (download & upload flow)
-            user_data = await db.get_session(uid)
-            if user_data is None:
-                await message.reply(
-                    "<b>🔒 Authentication Required</b>\n\n"
-                    "<i>Access to this content requires login.</i>\n"
-                    "<i>Use /login to securely authorize your account.</i>",
+            # first time with a target chat: ask how to forward (saved globally, change with /setforwarding)
+            waiting = pending_forward.get(uid)
+            if waiting is not None and time.time() - waiting["ts"] > 600:
+                waiting = None      # the old question is stale (10+ min): ask again
+            if waiting is not None:
+                if len(waiting["msgs"]) < 10:
+                    waiting["msgs"].append(message)
+                return await message.reply_text(
+                    "<b>⏳ Waiting for your choice</b>\n<i>Tap <b>As Bot</b> or <b>As User</b> on the question above. "
+                    "This link will be processed right after.</i>",
                     parse_mode=enums.ParseMode.HTML
                 )
-                notified = True
-                stop_reason = "Login required to read this content. Use /login."
-                break
-            try:
-                acc = await get_account(uid, user_data)     # reused connection (no new session per message)
-            except Exception as e:
-                await message.reply(f"<b>❌ Authentication Failed</b>\n\n<i>Your session may have expired. Please /logout and /login again.</i>\n<code>{e}</code>", parse_mode=enums.ParseMode.HTML)
-                notified = True
-                stop_reason = "Your login session is not valid. Use /logout and /login again."
-                break
-            mark_account(uid, True)
-            try:
-                result = await handle_restricted_content(
-                    client, acc, message, target, msgid, dest_chat, errors,
-                    as_user=as_user_mode, copy_first=(as_user_mode and is_public_link)
-                )
-            finally:
-                mark_account(uid, False)
-            if result is True:
-                delivered += 1
-            elif result in ("notified", "failed"):
-                failed += 1
-                notified = notified or result == "notified"
-            elif result is False:
-                failed += 1
-                notified = True
-                stop_reason = errors[-1].split(": ", 1)[-1] if errors else "Stopped because of an error."
-                if "login session is no longer valid" in stop_reason:
-                    await drop_account(uid)     # dead session: do not keep the connection
-                break  # chat itself is not reachable / target cannot be written: stop instead of repeating the same error
-            else:
-                skipped += 1
-            if result is not None:
-                # a file was really downloaded + uploaded (As Bot or As User): after every 3 files wait 3 seconds
-                files_since_pause += 1
-                if files_since_pause >= BATCH_PAUSE_EVERY:
-                    files_since_pause = 0
-                    await asyncio.sleep(BATCH_PAUSE_SECONDS)
-            await asyncio.sleep(1)  # Turbo: shorter gap between consecutive saves
+            pending_forward[uid] = {"ts": time.time(), "msgs": [message]}
+            return await message.reply_text(FWD_ASK, reply_markup=fwd_buttons("fwdp"), parse_mode=enums.ParseMode.HTML)
+        if fwd_mode == "bot":
+            pre = await preflight(client, dump_id)
+            who_txt = "the bot"
         else:
-            cur = toID + 1
-        was_cancelled = batch_temp.IS_BATCH.get(uid) is True and stop_reason is None
-        batch_temp.IS_BATCH[uid] = True
-        done = min(max(cur - fromID, 0), total)
-        if status is not None:
-            if stop_reason:
-                head = "❌ Forwarding Stopped"
-            elif was_cancelled:
-                head = "🛑 Forwarding Cancelled"
-            elif failed and not delivered:
-                head = "❌ Forwarding Failed"
-            elif failed:
-                head = "⚠️ Forwarding Finished With Errors"
-            elif delivered:
-                head = "✅ Forwarding Complete"
-            else:
-                head = "ℹ️ Nothing To Forward"
-            text = status_text(head, done)
-            if stop_reason:
-                text += f"\n\n<b>Reason:</b> <i>{_html.escape(stop_reason)}</i>"
-            if errors:
-                text += "\n\n<b>Errors:</b>\n" + "\n".join(f"• <code>{_html.escape(e)[:200]}</code>" for e in errors[:5])
-                if len(errors) > 5:
-                    text += f"\n<i>...and {len(errors) - 5} more</i>"
-            if not delivered and not failed and not stop_reason and not was_cancelled:
-                text += ("\n\n<i>This link has no content: the message was deleted, or it is only a service / "
-                         "topic-header message. Send a message link like</i> <code>https://t.me/group/1362</code> "
-                         "<i>or</i> <code>https://t.me/group/1359/1362</code>")
-            await refresh(text, force=True)
-        elif delivered == 0 and not notified and not was_cancelled:
-            # never stay silent
-            try:
-                await message.reply_text(
-                    "<b>ℹ️ Nothing to Save Here</b>\n\n"
-                    "<i>This link has no content: the message was deleted, or it is only a service / "
-                    "topic-header message (in forum groups the number right after the group name can be a topic id).</i>\n\n"
-                    "<b>Send a message link instead:</b>\n"
-                    "<code>https://t.me/group/1362</code>\n"
-                    "<code>https://t.me/group/1359/1362</code> <i>(topic 1359, message 1362)</i>\n"
-                    "<code>https://t.me/group/1362-1370</code> <i>(range)</i>",
+            user_session = await db.get_session(uid)
+            if user_session is None:
+                return await message.reply_text(
+                    "<b>🔒 Login Required For \"As User\"</b>\n"
+                    "━━━━━━━━━━━━━━━━━━\n"
+                    "<i>Your forwarding mode is As User, but you are not logged in.</i>\n\n"
+                    "<i>Use /login, or switch with /setforwarding.</i>",
                     parse_mode=enums.ParseMode.HTML
                 )
-            except Exception:
-                pass
+            pre = await user_preflight(uid, user_session, dump_id)
+            who_txt = "your account"
+        if not pre["ok"]:
+            reasons = "\n".join(f"• {_html.escape(x)}" for x in pre["problems"]) or "• The target chat is not reachable."
+            return await message.reply_text(
+                f"<b>❌ Cannot Forward ({mode_label(fwd_mode)})</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                f"<b>Chat ID:</b> <code>{dump_id}</code>\n\n"
+                f"{reasons}\n\n"
+                f"<i>Nothing was forwarded. Make sure {who_txt} is an admin there with 'Post Messages', "
+                "then send the link again. You can also switch with /setforwarding, use /setchat to pick another chat, "
+                "or /setchat clear to receive files here.</i>",
+                parse_mode=enums.ParseMode.HTML
+            )
+        dest_chat = pre["chat_id"]
+        dest_title = pre["title"] or str(dest_chat)
+    as_user_mode = fwd_mode == "user" and dest_chat is not None
+    batch_temp.IS_BATCH[uid] = False
+    is_private_link = kind == "private"
+    is_public_link = kind == "public"
+    total = toID - fromID + 1
+    delivered = 0          # really delivered
+    failed = 0             # tried but failed
+    skipped = 0            # deleted / service messages
+    notified = False       # an error / info message was already shown to the user
+    bot_can_read = False   # the bot itself can read this public chat (so "empty" = really deleted)
+    errors = []            # short reasons for the final summary (target-chat mode)
+    stop_reason = None
+    files_since_pause = 0  # files handled since the last flood-protection pause
+    cur = fromID
+    status = None
+    last_edit = 0.0
+    def status_text(head, done):
+        where = (f"<b>Target:</b> {_html.escape(str(dest_title))}\n"
+                 f"<b>Mode:</b> {mode_label(fwd_mode)}\n") if dest_chat else ""
+        return (
+            f"<b>{head}</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"{where}"
+            f"<b>Progress:</b> <code>{done}/{total}</code>\n"
+            f"<b>✅ Forwarded:</b> <code>{delivered}</code>   "
+            f"<b>❌ Failed:</b> <code>{failed}</code>   "
+            f"<b>⏭ Skipped:</b> <code>{skipped}</code>"
+        )
+    async def refresh(text, force=False):
+        nonlocal last_edit
+        if status is None:
+            return
+        now = time.time()
+        if not force and now - last_edit < 3:
+            return
+        last_edit = now
+        try:
+            await status.edit_text(text, parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
+    if dest_chat or batch_mode:
+        status = await message.reply_text(status_text("📦 Batch Started" if batch_mode else "📤 Forwarding Started", 0), parse_mode=enums.ParseMode.HTML)
+    for msgid in range(fromID, toID + 1):
+        cur = msgid
+        if batch_temp.IS_BATCH.get(uid):
+            break
+        if status is not None:
+            if batch_mode:
+                await refresh(status_text("📦 Batch Downloading...", msgid - fromID + 1))     # 1/200, 2/200 ...
+            else:
+                await refresh(status_text("📤 Forwarding...", msgid - fromID))
+        if is_public_link and not as_user_mode:
+            # Public channel OR public group (users' messages + anonymous/"as group" messages)
+            sent = None
+            try:
+                sent = await copy_public_message(client, message, target, msgid, dest_chat)
+            except Exception as e:
+                if _is_flood(e) and _flood_seconds(e) > 90:
+                    stop_reason = explain_error(e)
+                    notified = True
+                    if not dest_chat:
+                        await message.reply_text(f"<b>⏳ Telegram Flood Wait</b>\n<i>Please try again in {fmt_wait(_flood_seconds(e))}.</i>", parse_mode=enums.ParseMode.HTML)
+                    break
+                kind_ = dest_error_kind(e) if dest_chat else None
+                if kind_ == "fatal":
+                    stop_reason = explain_error(e)
+                    break
+                if kind_ == "content":
+                    failed += 1
+                    errors.append(f"#{msgid}: {explain_error(e)}")
+                    continue
+            if sent:
+                bot_can_read = True
+                delivered += 1
+                await db.add_traffic(uid)
+                await asyncio.sleep(1)
+                continue
+            state = await probe_message(client, target, msgid)
+            if state == "service":
+                skipped += 1
+                continue                     # real service message: nothing to forward
+            if state == "ok":
+                bot_can_read = True          # readable but not copyable (protected) -> login flow below
+            elif state == "empty" and bot_can_read:
+                skipped += 1
+                continue                     # bot reads this chat fine, so this id is really deleted
+            # "empty" first-time / "error": the bot cannot read this chat (typical for groups the
+            # bot has not joined) -> let the logged-in account fetch it (download & upload flow)
+        user_data = await db.get_session(uid)
+        if user_data is None:
+            await message.reply(
+                "<b>🔒 Authentication Required</b>\n\n"
+                "<i>Access to this content requires login.</i>\n"
+                "<i>Use /login to securely authorize your account.</i>",
+                parse_mode=enums.ParseMode.HTML
+            )
+            notified = True
+            stop_reason = "Login required to read this content. Use /login."
+            break
+        try:
+            acc = await get_account(uid, user_data)     # reused connection (no new session per message)
+        except Exception as e:
+            await message.reply(f"<b>❌ Authentication Failed</b>\n\n<i>Your session may have expired. Please /logout and /login again.</i>\n<code>{e}</code>", parse_mode=enums.ParseMode.HTML)
+            notified = True
+            stop_reason = "Your login session is not valid. Use /logout and /login again."
+            break
+        mark_account(uid, True)
+        try:
+            result = await handle_restricted_content(
+                client, acc, message, target, msgid, dest_chat, errors,
+                as_user=as_user_mode, copy_first=(as_user_mode and is_public_link)
+            )
+        finally:
+            mark_account(uid, False)
+        if result is True:
+            delivered += 1
+        elif result in ("notified", "failed"):
+            failed += 1
+            notified = notified or result == "notified"
+        elif result is False:
+            failed += 1
+            notified = True
+            stop_reason = errors[-1].split(": ", 1)[-1] if errors else "Stopped because of an error."
+            if "login session is no longer valid" in stop_reason:
+                await drop_account(uid)     # dead session: do not keep the connection
+            break  # chat itself is not reachable / target cannot be written: stop instead of repeating the same error
+        else:
+            skipped += 1
+        if result is not None:
+            # a file was really downloaded + uploaded (As Bot or As User): after every 3 files wait 3 seconds
+            files_since_pause += 1
+            if files_since_pause >= BATCH_PAUSE_EVERY:
+                files_since_pause = 0
+                await asyncio.sleep(BATCH_PAUSE_SECONDS)
+        await asyncio.sleep(1)  # Turbo: shorter gap between consecutive saves
+    else:
+        cur = toID + 1
+    was_cancelled = batch_temp.IS_BATCH.get(uid) is True and stop_reason is None
+    batch_temp.IS_BATCH[uid] = True
+    done = min(max(cur - fromID, 0), total)
+    if status is not None:
+        if stop_reason:
+            head = "❌ Forwarding Stopped"
+        elif was_cancelled:
+            head = "🛑 Forwarding Cancelled"
+        elif failed and not delivered:
+            head = "❌ Forwarding Failed"
+        elif failed:
+            head = "⚠️ Forwarding Finished With Errors"
+        elif delivered:
+            head = "✅ Forwarding Complete"
+        else:
+            head = "ℹ️ Nothing To Forward"
+        if batch_mode:
+            head = head.replace("Forwarding", "Batch")
+        text = status_text(head, done)
+        if stop_reason:
+            text += f"\n\n<b>Reason:</b> <i>{_html.escape(stop_reason)}</i>"
+        if errors:
+            text += "\n\n<b>Errors:</b>\n" + "\n".join(f"• <code>{_html.escape(e)[:200]}</code>" for e in errors[:5])
+            if len(errors) > 5:
+                text += f"\n<i>...and {len(errors) - 5} more</i>"
+        if not delivered and not failed and not stop_reason and not was_cancelled:
+            text += ("\n\n<i>This link has no content: the message was deleted, or it is only a service / "
+                     "topic-header message. Send a message link like</i> <code>https://t.me/group/1362</code> "
+                     "<i>or</i> <code>https://t.me/group/1359/1362</code>")
+        if batch_mode and base:
+            if stop_reason or was_cancelled:
+                text += (f"\n\n<b>▶️ To continue, send /batch and then this link:</b>\n"
+                         f"<code>{_html.escape(base)}{cur}</code>")
+            else:
+                text += (f"\n\n<b>✅ {total}/{total} - All done!</b>\n"
+                         "<i>To extract more content send /batch again, then this link:</i>\n"
+                         f"<code>{_html.escape(base)}{toID + 1}</code>")
+        await refresh(text, force=True)
+    elif delivered == 0 and not notified and not was_cancelled:
+        # never stay silent
+        try:
+            await message.reply_text(
+                "<b>ℹ️ Nothing to Save Here</b>\n\n"
+                "<i>This link has no content: the message was deleted, or it is only a service / "
+                "topic-header message (in forum groups the number right after the group name can be a topic id).</i>\n\n"
+                "<b>Send a message link instead:</b>\n"
+                "<code>https://t.me/group/1362</code>\n"
+                "<code>https://t.me/group/1359/1362</code> <i>(topic 1359, message 1362)</i>",
+                parse_mode=enums.ParseMode.HTML
+            )
+        except Exception:
+            pass
 async def handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid, dest=None, report=None, as_user=False, copy_first=False):
-    """Download with the logged-in account and upload with the bot.
+    """Download with the BOT (logged-in account only as fallback for chats the bot cannot read) and upload with the BOT.
     dest   -> target chat id from /setchat (content goes there; progress stays in the user's chat)
     as_user -> the UPLOAD is made by the logged-in account (acc) instead of the bot (downloads/progress are the same)
     copy_first -> (as_user + public link) try a direct copy with the account before download & upload
@@ -1009,25 +1102,49 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
         asyncio.create_task(downstatus(client, f'{message.id}downstatus.txt', smsg, message.chat.id))
        
         file = None
-        for _attempt in (1, 2):
+        via_bot = False
+        bot_src = None
+        uid_ = message.from_user.id
+        # 1) The BOT downloads it itself whenever it can read this chat: the user's account is not touched,
+        #    so there is no cross-data-center download for the account and no ExportAuthorization flood wait.
+        if _bot_can_try(chat_target):
             try:
-                file = await acc.download_media(
-                    msg,
-                    file_name=f"{temp_dir}/",
-                    progress=progress,
-                    progress_args=[message, "down"]
-                )
-                break
-            except Exception as dl_err:
-                # a short Telegram flood wait: wait it out once and continue automatically
-                if _is_flood(dl_err) and _attempt == 1 and _flood_seconds(dl_err) <= 90:
-                    try:
-                        await smsg.edit(f"<b>⏳ Telegram asked to wait {fmt_wait(_flood_seconds(dl_err))}.</b>\n<i>Continuing automatically...</i>", parse_mode=enums.ParseMode.HTML)
-                    except Exception:
-                        pass
-                    await asyncio.sleep(_flood_seconds(dl_err) + 1)
-                    continue
-                raise
+                bot_src = await client.get_messages(chat_target, msgid)
+                if (not bot_src) or getattr(bot_src, "empty", False) or get_message_type(bot_src) != msg_type:
+                    bot_src = None
+                    _bot_mark_bad(chat_target)
+            except Exception:
+                bot_src = None
+                _bot_mark_bad(chat_target)
+        if bot_src is not None:
+            try:
+                file = await client.download_media(bot_src, file_name=f"{temp_dir}/", progress=progress, progress_args=[message, "down"])
+                via_bot = bool(file)
+            except Exception as be:
+                if batch_temp.IS_BATCH.get(uid_) or "Cancelled" in str(be):
+                    raise
+                logger.info(f"Bot could not download #{msgid} itself, using the logged-in account: {type(be).__name__}")
+                file = None
+                _bot_mark_bad(chat_target)
+        # 2) Fallback (private channels / groups the bot is not in): the account only DOWNLOADS (it never uploads).
+        #    A Telegram flood wait is waited out automatically and the task continues.
+        if not file:
+            for _attempt in range(8):
+                try:
+                    file = await acc.download_media(
+                        msg,
+                        file_name=f"{temp_dir}/",
+                        progress=progress,
+                        progress_args=[message, "down"]
+                    )
+                    break
+                except Exception as dl_err:
+                    if _is_flood(dl_err) and _attempt < 7 and _flood_seconds(dl_err) <= FLOOD_AUTO_WAIT_MAX:
+                        await _auto_wait(smsg, message, _flood_seconds(dl_err))
+                        continue
+                    raise
+        if not file:
+            raise RuntimeError("Telegram returned no file for this message.")
        
         if os.path.exists(f'{message.id}downstatus.txt'): os.remove(f'{message.id}downstatus.txt')
     except Exception as e:
@@ -1079,9 +1196,11 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
         if not ph_path:
             try:
                 if msg_type in THUMB_TYPES:
-                    _thumbs = getattr(getattr(msg, FILE_MEDIA_ATTR[msg_type], None), "thumbs", None)
+                    _thumb_msg = bot_src if via_bot else msg
+                    _thumb_cli = client if via_bot else acc
+                    _thumbs = getattr(getattr(_thumb_msg, FILE_MEDIA_ATTR[msg_type], None), "thumbs", None)
                     if _thumbs:
-                        ph_path = await acc.download_media(_thumbs[0].file_id, file_name=f"{temp_dir}/thumb.jpg")
+                        ph_path = await _thumb_cli.download_media(_thumbs[0].file_id, file_name=f"{temp_dir}/thumb.jpg")
             except:
                 pass
         # no custom caption -> ORIGINAL caption only; custom caption -> original + extra caption
@@ -1092,6 +1211,15 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             _cap, _is_html = fit_caption(final_caption, _lim)
             return _cap, (enums.ParseMode.HTML if _is_html else enums.ParseMode.DISABLED)
         async def do_send(snd, cid, **kw):
+            for _a in range(4):
+                try:
+                    return await _do_send_once(snd, cid, **kw)
+                except Exception as _e:
+                    if _is_flood(_e) and _a < 3 and _flood_seconds(_e) <= 900:
+                        await _auto_wait(smsg, message, _flood_seconds(_e))
+                        continue
+                    raise
+        async def _do_send_once(snd, cid, **kw):
             cap, pm = _cap_for(snd)
             if msg_type == "Document":
                 return await snd.send_document(cid, file, thumb=ph_path, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
@@ -1109,12 +1237,12 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
                 return await snd.send_animation(cid, file, duration=msg.animation.duration or 0, width=msg.animation.width or 0, height=msg.animation.height or 0, thumb=ph_path, caption=cap, parse_mode=pm, progress=progress, progress_args=[message, "up"], **kw)
             elif msg_type == "Sticker":
                 return await snd.send_sticker(cid, file, **kw)
-        delivered_by_copy = False
-        if actor == "user" and msg_type in FILE_MEDIA_ATTR:
-            # As User: the bot uploads here, the account copies it into the target chat, the bot's copy is auto-deleted
-            delivered_by_copy = await upload_by_bot_then_copy(client, acc, message, dest_id, do_send, msg_type)
-        if not delivered_by_copy:
-            await do_send(sender, dest_id)
+        if dest:
+            # Target chat set: bot downloads + uploads here, then forwards (As Bot / As User) and deletes its copy after 2 s
+            await upload_then_forward(client, acc, message, dest_id, do_send, msg_type, actor == "user")
+        else:
+            # No target chat: the bot uploads into the user's chat and the message is NEVER deleted
+            await do_send(client, message.chat.id)
         uploaded = True
        
     except Exception as e:

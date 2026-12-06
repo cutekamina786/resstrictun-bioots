@@ -12,8 +12,8 @@ HELP_TXT = """<b>🚀 Welcome to Nawaab Save Restricted Bot - Complete Guide</b>
 
 <b>2. Saving Content</b>
 • Simply <b>send any Telegram post link</b> (public or private).
-• For <b>batch saving</b>: Send a link like <code>https://t.me/channel/100-110</code> (from message ID 100 to 110).
-• The bot will save all files/media in the range.
+• <b>One link = one post.</b> Range links like <code>/100-110</code> are closed.
+• For <b>bulk saving</b> (Premium): send <code>/batch</code>, then the starting link, then how many contents you want (1-200).
 
 <b>3. Features</b>
 • Original caption kept by default + optional extra caption ({original}, {filename}, {size})
@@ -32,6 +32,7 @@ HELP_TXT = """<b>🚀 Welcome to Nawaab Save Restricted Bot - Complete Guide</b>
 
 <blockquote><b>/login</b> — Login with session string (for restricted channels)</blockquote>
 <blockquote><b>/logout</b> — Logout current session</blockquote>
+<blockquote><b>/batch</b> — Bulk download, up to 200 posts at a time (Premium)</blockquote>
 <blockquote><b>/cancel</b> — Cancel ongoing batch save</blockquote>
 
 <blockquote><b>/myplan</b> — View your plan status & quota</blockquote>
@@ -50,8 +51,8 @@ HELP_TXT = """<b>🚀 Welcome to Nawaab Save Restricted Bot - Complete Guide</b>
 <blockquote><b>/thumb_mode</b> — Check thumbnail status</blockquote>
 
 <b>💡 Tips</b>
-• Free users: 3 saves/day + 3 files per batch
-• Premium users: Unlimited saves & batch size
+• Free users: 3 saves/day (no /batch)
+• Premium users: Unlimited saves + /batch (200 posts at a time)
 • Contact {OWNER_USERNAME} for support or premium purchase
 
 <b>Thank you for using! ❤️</b>
