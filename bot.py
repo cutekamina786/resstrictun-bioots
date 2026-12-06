@@ -104,6 +104,13 @@ class Bot(Client):
 
         await self.set_bot_commands_list()
 
+        # 4b. Premium alerts: tells users 24 hours before their subscription ends
+        try:
+            from Nawaab.premium_alerts import start_background as start_premium_alerts
+            start_premium_alerts(self)
+        except Exception as e:
+            logger.warning(f"Premium alert watcher failed to start: {e}")
+
         # 5. Force-subscribe background tasks (startup channel check + leave sweeper)
         try:
             from Nawaab.forcesub import start_background
@@ -128,6 +135,7 @@ class Bot(Client):
             BotCommand("cancel", "Cancel current action"),
             BotCommand("myplan", "Check your plan"),
             BotCommand("premium", "Premium info"),
+            BotCommand("batch", "Bulk download (Premium)"),
             BotCommand("setchat", "Set target chat"),
             BotCommand("set_thumb", "Set thumbnail"),
             BotCommand("view_thumb", "View thumbnail"),
