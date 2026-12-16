@@ -6,7 +6,9 @@ from pyrogram.types import (
     InlineKeyboardButton
 )
 from database.db import db
-from config import OWNER_ID, OWNER_LINK
+from config import OWNER_ID, OWNER_LINK, BUY_PREMIUM_URL, BUSINESS_ID_URL
+from premium_emoji import btn, url_btn
+from premium_ui import PREMIUM_TEXT, premium_markup, buy_button
 from datetime import date, datetime, timedelta, timezone, time as dtime
 from logger import LOGGER
 from Nawaab.premium_alerts import notify_granted, notify_removed
@@ -111,7 +113,7 @@ async def my_plan(client: Client, message: Message, user=None):
         now_ist = datetime.now(IST)
 
         if grant["label"] == "Owner":
-            period_text = "<b>📅 Validity:</b> <code>Lifetime (Owner)</code>\n\n"
+            period_text = "<b>Validity 📅:</b> <code>Lifetime (Owner)</code>\n\n"
         else:
             start_text = _fmt_ist(grant["start"]) if grant["start"] else "Not recorded"
             if grant["end"] is None:
@@ -119,7 +121,7 @@ async def my_plan(client: Client, message: Message, user=None):
                 left_text = ""
             else:
                 end_text = _fmt_ist(grant["end"])
-                left_text = f"<b>⌛ Time Left:</b> <code>{_fmt_left(grant['end'] - now_ist)}</code>\n"
+                left_text = f"<b>Time Left ⌛:</b> <code>{_fmt_left(grant['end'] - now_ist)}</code>\n"
             period_text = (
                 f"<b>🟢 Activated From:</b> <code>{start_text}</code>\n"
                 f"<b>📅 Valid Till:</b> <code>{end_text}</code>\n"
@@ -132,7 +134,7 @@ async def my_plan(client: Client, message: Message, user=None):
             f"<b>♾️ Daily Tokens:</b> Unlimited\n"
             f"<b>♾️ Batch Limit:</b> Unlimited\n"
             f"<b>📊 Total Lifetime Saves:</b> <code>{total_saves}</code>\n\n"
-            "<i>Thank you for supporting the bot! 🎉</i>"
+            "<i>Thank you for supporting the bot 🎉</i>"
         )
     else:
         # Free Logic
@@ -149,13 +151,14 @@ async def my_plan(client: Client, message: Message, user=None):
             f"<b>🎫 Daily Tokens:</b> <code>{tokens_left} / {daily_limit}</code>\n"
             f"<b>📦 File Size Limit:</b> <code>2 GB</code>\n"
             f"<b>📊 Total Lifetime Saves:</b> <code>{total_saves}</code>\n\n"
-            "<i>Upgrade to Premium for unlimited access! 🚀</i>"
+            "<i>Upgrade to Premium for unlimited access 🚀</i>"
         )
 
-    buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("💎 View Premium Plans", callback_data="premium_plans_btn")],
-        [InlineKeyboardButton("📞 Contact Admin", url=OWNER_LINK)]
-    ])
+    rows = [[btn("💎 View Premium Plans", "premium_plans_btn", style="primary")]]
+    if not grants:      # free users also get the direct "Buy Premium Subscription" button
+        rows.append([buy_button()])
+    rows.append([url_btn("📞 Contact Admin", OWNER_LINK, "success")])
+    buttons = InlineKeyboardMarkup(rows)
 
     await message.reply_text(
         plan_text,
@@ -173,27 +176,10 @@ async def premium_info(client: Client, message: Message):
 # ======================================================
 
 async def show_premium_plans(message_or_query):
-    text = (
-        "<b>💎Premium Plans</b>\n\n"
-        "<blockquote>\n"
-        "<b>Why Go Premium?</b>\n"
-        "• ♾️ <b>Unlimited</b> Daily Saves\n"
-        "• 📂 <b>4GB+</b> File Support\n"
-        "• ⚡ <b>Zero</b> Processing Delay\n"
-        "• 🖼 <b>Custom</b> Thumbnails & Captions\n"
-        "• 👑 <b>Premium</b> Badge\n"
-        "</blockquote>\n\n"
-        "<b>💲 Pricing:</b>\n"
-        "• <b>1 Week:</b> ₹50 / $0.5\n"
-        "• <b>1 Month:</b> ₹150 / $1.5\n\n"
-        "• <b>3 Month:</b> ₹300 / $3\n\n"
-        "<i>Tap the button below to buy instantly.</i>"
-    )
-
-    buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("💳 Buy Premium Now", url=OWNER_LINK)],
-        [InlineKeyboardButton("⬅️ Back to My Plan", callback_data="myplan_back_btn")]
-    ])
+    # same text as /premium (no PhonePe gift card any more) + 3 buttons:
+    # Buy Premium Subscription (payment bot) / Back to My Plan / Contact BusinessID
+    text = PREMIUM_TEXT
+    buttons = premium_markup("⬅️ Back to My Plan", "myplan_back_btn")
 
     if isinstance(message_or_query, Message):
         await message_or_query.reply_text(
@@ -220,7 +206,7 @@ async def add_premium_admin(client: Client, message: Message):
         return await message.reply_text(
             "<b>⚠️ Admin Usage:</b>\n"
             "<code>/add_premium &lt;user_id&gt; &lt;days&gt;</code>\n\n"
-            "<i>Use 0 for permanent premium.</i>",
+            "<i>Use 0 for permanent premium ♾️</i>",
             parse_mode=enums.ParseMode.HTML
         )
 
@@ -239,9 +225,9 @@ async def add_premium_admin(client: Client, message: Message):
         await db.add_premium(user_id, expiry_date)
 
         await message.reply_text(
-            f"<b>✅ Premium Added Successfully</b>\n\n"
-            f"<b>User ID:</b> <code>{user_id}</code>\n"
-            f"<b>Duration:</b> {duration_text}",
+            f"<b>Premium Added Successfully ✅</b>\n\n"
+            f"<b>🆔 User ID:</b> <code>{user_id}</code>\n"
+            f"<b>Duration ⏳:</b> {duration_text}",
             parse_mode=enums.ParseMode.HTML
         )
         if not await notify_granted(client, user_id):

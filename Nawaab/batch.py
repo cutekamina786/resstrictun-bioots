@@ -2,11 +2,13 @@
 #
 # Flow:  /batch  ->  starting link  ->  how many (1-100)  ->  download with 1/100, 2/100 ... progress
 #        -> the next link is calculated automatically (start + count) and the next batch starts by itself after 11 s
+import asyncio
 from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardRemove
+from premium_ui import buy_button
 from database.db import db
 from Nawaab.start import (
-    BATCH_STATE, batch_temp, parse_telegram_link, link_has_range, link_base,
+    BATCH_STATE, CANCEL_HINT, ensure_free, parse_telegram_link, link_has_range, link_base,
     get_account, process_links
 )
 from logger import LOGGER
@@ -27,21 +29,22 @@ async def batch_cmd(client: Client, message: Message):
         BATCH_STATE.pop(uid, None)
         return await message.reply_text(
             "<b>🔒 Batch Mode is Premium Only</b>\n\n"
-            "<b>You are a Free user.</b> This command is <b>Paid</b>, so please upgrade your plan to use bulk downloading.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Buy Premium 🗿", callback_data="buy_premium")]]),
+            "<b>You are a Free user.</b> This command is <b>Paid</b>, so please upgrade your plan to use bulk downloading 💎",
+            reply_markup=InlineKeyboardMarkup([[buy_button()]]),
             parse_mode=enums.ParseMode.HTML
         )
 
-    if batch_temp.IS_BATCH.get(uid) == False:
-        return await message.reply_text(
-            "<b>⚠️ A Task is Currently Processing.</b>\n<i>Please wait for completion or use /cancel to stop.</i>",
-            parse_mode=enums.ParseMode.HTML
-        )
+    # a running task, a pending auto-continue or a task that is still stopping after /cancel:
+    # the user is told to /cancel first (this command never cancels anything by itself)
+    why = await ensure_free(uid)
+    if why:
+        BATCH_STATE.pop(uid, None)
+        return await message.reply_text(why, parse_mode=enums.ParseMode.HTML)
 
     BATCH_STATE[uid] = {"step": "link"}
     await message.reply_text(
-        "<b>✅ Batch Mode is now Activated</b>\n\n"
-        "Send the <b>starting link</b> from where you want to download, or send /cancel to abort.\n\n"
+        "<b>Batch Mode is now Activated ✅</b>\n\n"
+        "Send the <b>starting link</b> from where you want to download. " + CANCEL_HINT + "\n\n"
         "<i>Public or private channel / group links both work, e.g.</i>\n"
         "<code>https://t.me/TeamNawaab/65</code>\n"
         "<code>https://t.me/c/3639501554/2025</code>",
@@ -63,7 +66,7 @@ async def handle_batch_input(client: Client, message: Message):
         BATCH_STATE.pop(uid, None)
         return await message.reply_text(
             "<b>🔒 Batch Mode is Premium Only</b>\n\n<b>Your premium is not active.</b> Upgrade to use /batch.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Buy Premium 🗿", callback_data="buy_premium")]]),
+            reply_markup=InlineKeyboardMarkup([[buy_button()]]),
             parse_mode=enums.ParseMode.HTML
         )
 
@@ -106,11 +109,11 @@ async def handle_batch_input(client: Client, message: Message):
                 )
             ok = True
             try:
-                await acc.get_messages(target, from_id)
+                await asyncio.wait_for(acc.get_messages(target, from_id), 45)
             except Exception:
                 try:
-                    await acc.get_chat(target)
-                    await acc.get_messages(target, from_id)
+                    await asyncio.wait_for(acc.get_chat(target), 45)
+                    await asyncio.wait_for(acc.get_messages(target, from_id), 45)
                 except Exception:
                     ok = False
             if not ok:
@@ -133,8 +136,8 @@ async def handle_batch_input(client: Client, message: Message):
             f"After {BATCH_MAX} downloads send /batch again, then the starting link after your last post "
             "(I will show you the exact link).</i>\n\n"
             f"<b>🔄 Auto-Continue:</b> <i>when this batch is finished, the next batch (same number) starts automatically "
-            "after 11 seconds from the next link. Send /cancel to stop it, or send any new message to take over.</i>\n\n"
-            "<i>Send /cancel to abort.</i>",
+            "after 11 seconds from the next link. Other messages do not stop it, only /cancel does.</i>\n\n"
+            f"<i>{CANCEL_HINT}</i>",
             parse_mode=enums.ParseMode.HTML
         )
 
@@ -153,19 +156,19 @@ async def handle_batch_input(client: Client, message: Message):
             "Send a number in that range again, or /cancel to abort.</i>",
             parse_mode=enums.ParseMode.HTML
         )
-    if batch_temp.IS_BATCH.get(uid) == False:
+    why = await ensure_free(uid)
+    if why:
         BATCH_STATE.pop(uid, None)
-        return await message.reply_text(
-            "<b>⚠️ A Task is Currently Processing.</b>\n<i>Please wait for completion or use /cancel to stop.</i>",
-            parse_mode=enums.ParseMode.HTML
-        )
+        return await message.reply_text(why, parse_mode=enums.ParseMode.HTML)
 
     BATCH_STATE.pop(uid, None)
     from_id = st["from_id"]
     to_id = from_id + n - 1
     await message.reply_text(
         f"<b>🚀 Starting {n} content(s)</b>\n"
-        f"<i>From post</i> <code>{from_id}</code> <i>to</i> <code>{to_id}</code>. <i>Send /cancel to stop.</i>",
+        f"<i>From post</i> <code>{from_id}</code> <i>to</i> <code>{to_id}</code>.\n"
+        f"<i>{CANCEL_HINT}</i>",
         parse_mode=enums.ParseMode.HTML
     )
+    # the task runs in the background (this handler returns at once); its progress has its own message
     await process_links(client, message, st["kind"], st["target"], from_id, to_id, batch_mode=True, base=st["base"])

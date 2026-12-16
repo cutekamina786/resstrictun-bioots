@@ -25,6 +25,7 @@ from pyrogram.types import (
 )
 
 import config
+from premium_emoji import btn, url_btn
 from config import OWNER_ID
 from database.db import db
 from logger import LOGGER
@@ -229,16 +230,16 @@ async def build_prompt(client: Client, user, missing: list):
     text = (
         f"<blockquote><b>HEY {name}</b></blockquote>\n\n"
         "<b>JOIN OUR CHANNELS FIRST ‼️ THEN USE THE BOT</b>\n\n"
-        "<i>Join all the channels below, then press 🔄 TRY AGAIN.</i>"
+        "<i>Join all the channels below ✌️ then press 🔄 TRY AGAIN.</i>"
     )
     links = await asyncio.gather(*(get_join_link(client, ch, user.id) for ch in missing))
     buttons = [
-        InlineKeyboardButton(f"⭐ {ch['title']}", url=url)
+        url_btn(f"⭐ {ch['title']}", url, "primary")
         for ch, url in zip(missing, links)
         if url
     ]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    rows.append([InlineKeyboardButton("🔄 TRY AGAIN", callback_data="fs_retry")])
+    rows.append([btn("🔄 TRY AGAIN", "fs_retry", style="success")])
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -352,10 +353,10 @@ async def notify_left(client: Client, ch: dict, user_id: int):
         link = await get_join_link(client, ch, user_id, fresh=True)
         text = (
             f"😡 <b>Dude, why you left from this Channel {html.escape(ch['title'])}?</b>\n\n"
-            "Please join it again, otherwise you can't use me."
+            "Please join it again, otherwise you can't use me 🥺"
         )
         markup = (
-            InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ Join Now - {ch['title']}", url=link)]])
+            InlineKeyboardMarkup([[url_btn(f"✅ Join Now - {ch['title']}", link, "success")]])
             if link
             else None
         )

@@ -8,6 +8,8 @@ from pyrogram import enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database.db import db
 from logger import LOGGER
+from premium_emoji import url_btn
+from premium_ui import buy_button
 
 logger = LOGGER(__name__)
 
@@ -29,7 +31,11 @@ def _helpers():
 
 
 def _owner_button():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🗿 Contact the Owner", url=CONTACT_URL)]])
+    # renew / buy again: payment bot button + contact the owner
+    return InlineKeyboardMarkup([
+        [buy_button()],
+        [url_btn("🗿 Contact the Owner", CONTACT_URL, "primary")],
+    ])
 
 
 async def _profile(client, user_id):
@@ -75,7 +81,7 @@ async def notify_granted(client, user_id):
         f"<b>🟢 Activated On:</b> <code>{_fmt_ist(start)}</code>\n"
         f"<b>📅 Valid Till:</b> <code>{until}</code>\n"
         f"<b>⌛ Time Remaining:</b> <code>{left}</code>\n\n"
-        "<i>Enjoy unlimited saves, 4GB+ files and the /batch bulk downloader. Thank you for supporting us! 💎</i>"
+        "<i>Enjoy unlimited saves, 4GB+ files and the /batch bulk downloader. Thank you for supporting us 💎</i>"
     )
     try:
         await client.send_message(int(user_id), text, parse_mode=enums.ParseMode.HTML)
@@ -88,7 +94,7 @@ async def notify_granted(client, user_id):
 async def notify_removed(client, user_id):
     """DM the user that the subscription was removed. Returns True if the DM was delivered."""
     text = (
-        "<b>⚠️ Your Subscription is Removed</b>\n"
+        "<b>Your Subscription is Removed ⚠️</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "<i>Your premium subscription has been removed by the owner.</i>\n\n"
         "<b>If you think this was a mistake, please contact the owner.</b>"
@@ -107,7 +113,7 @@ async def _send_expiring(client, user_id, end, left_td):
     hours, rem = divmod(secs, 3600)
     left_txt = f"{hours}h {rem // 60}m"
     text = (
-        "<b>⏰ Your Subscription is Expiring Soon</b>\n"
+        "<b>Your Subscription is Expiring Soon ⏰</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"<b>Your subscription is expiring in 1 day</b> <i>(only {left_txt} left)</i>.\n"
         f"<b>📅 Ends On:</b> <code>{_fmt_ist(end)}</code>\n\n"

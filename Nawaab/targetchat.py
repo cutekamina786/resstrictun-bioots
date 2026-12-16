@@ -330,10 +330,11 @@ def mode_label(mode):
 
 
 def fwd_buttons(prefix):
-    from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from pyrogram.types import InlineKeyboardMarkup
+    from premium_emoji import btn
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("As Bot", callback_data=f"{prefix}_bot"),
-        InlineKeyboardButton("As User", callback_data=f"{prefix}_user"),
+        btn("🤖 As Bot", f"{prefix}_bot", style="primary"),
+        btn("👤 As User", f"{prefix}_user", style="success"),
     ]])
 
 
@@ -394,14 +395,23 @@ async def inspect_user_target(acc, candidates):
     return rep
 
 
-async def check_user_target(user_data, candidates):
-    """Open the saved login session, check the chat, close it. Never raises."""
+async def check_user_target(user_data, candidates, uid=None):
+    """Check the chat with the user's logged-in account. Never raises.
+    uid given -> the user's ALREADY CONNECTED account from the pool is reused (and stays connected).
+    Opening a second connection with the same session while the pooled one is alive made Telegram drop one of them
+    (AUTH_KEY_DUPLICATED / hanging downloads), which is what froze the next batch."""
     from pyrogram import Client
     from config import API_ID, API_HASH
     acc = None
+    pooled = False
     try:
-        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True)
-        await acc.connect()
+        if uid is not None:
+            from Nawaab.start import get_account      # imported late: start.py imports this file
+            acc = await get_account(uid, user_data)
+            pooled = True
+        else:
+            acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True)
+            await acc.connect()
     except Exception as e:
         return {"ok": False, "chat_id": None, "title": None, "type_label": None, "user_status": None,
                 "anonymous": False, "warnings": [],
@@ -413,10 +423,11 @@ async def check_user_target(user_data, candidates):
         return {"ok": False, "chat_id": None, "title": None, "type_label": None, "user_status": None,
                 "anonymous": False, "warnings": [], "problems": [explain_error(e, "user")]}
     finally:
-        try:
-            await acc.disconnect()
-        except Exception:
-            pass
+        if not pooled:
+            try:
+                await acc.disconnect()
+            except Exception:
+                pass
 
 
 _UPRE_CACHE = {}
@@ -428,7 +439,7 @@ async def user_preflight(uid, user_data, chat_id, ttl=60):
     now = time.time()
     if hit and now - hit[0] < ttl:
         return hit[1]
-    rep = await check_user_target(user_data, [chat_id])
+    rep = await check_user_target(user_data, [chat_id], uid=uid)
     if rep["ok"]:
         _UPRE_CACHE[key] = (now, rep)
     else:

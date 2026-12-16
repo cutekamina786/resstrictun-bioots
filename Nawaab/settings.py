@@ -11,6 +11,22 @@ from Nawaab.targetchat import (
     check_user_target, forget_user_preflight, format_dual_report, mode_label,
     fwd_buttons, FWD_ASK, FWD_EXPLAIN, pending_forward
 )
+from premium_emoji import btn
+
+
+def settings_keyboard():
+    """Settings menu buttons (green / blue / red)."""
+    return InlineKeyboardMarkup([
+        [btn("📜 Commands List", "cmd_list_btn", style="primary")],
+        [btn("My Usage Stats 📊", "user_stats_btn", style="primary")],
+        [btn("🗑 Dump Chat", "dump_chat_btn", style="primary")],
+        [
+            btn("🖼 Thumbnail", "thumb_btn", style="success"),
+            btn("Caption 📝", "caption_btn", style="success")
+        ],
+        [btn("❌ Close Menu", "close_btn", style="danger")]
+    ])
+
 # ======================================================
 # /settings - Enhanced Professional Settings Menu
 # ======================================================
@@ -22,23 +38,14 @@ async def settings_menu(client: Client, message: Message):
         await db.add_user(user_id, message.from_user.first_name)
     # Fetch real status
     is_premium = await db.check_premium(user_id)
-    premium_badge = "💎 Premium Member" if is_premium else "👤 Free User"
-    buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📜 Commands List", callback_data="cmd_list_btn")],
-        [InlineKeyboardButton("📊 My Usage Stats", callback_data="user_stats_btn")],
-        [InlineKeyboardButton("🗑 Dump Chat", callback_data="dump_chat_btn")],
-        [
-            InlineKeyboardButton("🖼 Thumbnail", callback_data="thumb_btn"),
-            InlineKeyboardButton("📝 Caption", callback_data="caption_btn")
-        ],
-        [InlineKeyboardButton("❌ Close Menu", callback_data="close_btn")]
-    ])
+    premium_badge = "Premium Member 💎" if is_premium else "Free User 👤"
+    buttons = settings_keyboard()
     text = (
         f"<b>⚙️ Settings Panel</b>\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"<b>Account:</b> {premium_badge}\n"
-        f"<b>User ID:</b> <code>{user_id}</code>\n\n"
-        f"<i>Select an option below to customize your experience.</i>"
+        f"<b>🆔 User ID:</b> <code>{user_id}</code>\n\n"
+        f"<i>Select an option below to customize your experience ✨</i>"
     )
     await message.reply_text(text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
 # ======================================================
@@ -47,7 +54,7 @@ async def settings_menu(client: Client, message: Message):
 @Client.on_message(filters.command("commands") & filters.private)
 async def direct_commands(client: Client, message: Message):
     buttons = InlineKeyboardMarkup([
-        [InlineKeyboardButton("⚙️ Open Settings", callback_data="settings_back_btn"), InlineKeyboardButton("❌ Close", callback_data="close_btn")]
+        [btn("⚙️ Open Settings", "settings_back_btn", style="success"), btn("❌ Close", "close_btn", style="danger")]
     ])
     await message.reply_text(
         COMMANDS_TXT,
@@ -64,7 +71,7 @@ async def gather_reports(client, user_id, candidates, send_test=True):
     user_rep = None
     if session:
         cands = [bot_rep["chat_id"]] if bot_rep.get("chat_id") is not None else candidates
-        user_rep = await check_user_target(session, cands)
+        user_rep = await check_user_target(session, cands, uid=user_id)
     return bot_rep, user_rep, bool(session)
 # ======================================================
 # /setchat - Set / Check / Clear the target chat (channel or group)
@@ -185,7 +192,7 @@ async def forwarding_mode_cb(client: Client, cq: CallbackQuery):
             if not session:
                 problems = ["You are not logged in. Send /login first, then choose As User."]
             else:
-                rep = await check_user_target(session, [dump])
+                rep = await check_user_target(session, [dump], uid=user_id)
                 problems = rep["problems"]
     if problems:
         text = (
@@ -214,10 +221,11 @@ async def forwarding_mode_cb(client: Client, cq: CallbackQuery):
         text += "\n\n<i>Please send your link again to start.</i>"
     await _edit_or_reply(cq, text, None)
     if pending:
-        from Nawaab.start import save   # imported late: start.py is loaded after this file
+        from Nawaab.start import save, wait_run_done   # imported late: start.py is loaded after this file
         for pmsg in pending:
             try:
                 await save(client, pmsg)
+                await wait_run_done(user_id)     # links run one after another (a task now runs in the background)
             except Exception as e:
                 await cq.message.reply_text(f"❌ <b>Could not process the link</b>\n<code>{esc(e)}</code>", parse_mode=enums.ParseMode.HTML)
 # ======================================================
@@ -229,7 +237,7 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
     user_id = callback_query.from_user.id
    
     # Common back/close buttons
-    back_close = [[InlineKeyboardButton("⬅️ Back", callback_data="settings_back_btn"), InlineKeyboardButton("❌ Close", callback_data="close_btn")]]
+    back_close = [[btn("⬅️ Back", "settings_back_btn", style="primary"), btn("❌ Close", "close_btn", style="danger")]]
     if data == "cmd_list_btn":
         await callback_query.edit_message_text(
             COMMANDS_TXT,
@@ -318,25 +326,16 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
     elif data == "settings_back_btn":
         # Re-render main menu
         is_premium = await db.check_premium(user_id)
-        premium_badge = "💎 Premium Member" if is_premium else "👤 Free User"
+        premium_badge = "Premium Member 💎" if is_premium else "Free User 👤"
        
-        buttons = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📜 Commands List", callback_data="cmd_list_btn")],
-            [InlineKeyboardButton("📊 My Usage Stats", callback_data="user_stats_btn")],
-            [InlineKeyboardButton("🗑 Dump Chat", callback_data="dump_chat_btn")],
-            [
-                InlineKeyboardButton("🖼 Thumbnail", callback_data="thumb_btn"),
-                InlineKeyboardButton("📝 Caption", callback_data="caption_btn")
-            ],
-            [InlineKeyboardButton("❌ Close Menu", callback_data="close_btn")]
-        ])
+        buttons = settings_keyboard()
        
         text = (
             f"<b>⚙️ Settings Panel</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"<b>Account:</b> {premium_badge}\n"
-            f"<b>User ID:</b> <code>{user_id}</code>\n\n"
-            f"<i>Select an option below to customize your experience.</i>"
+            f"<b>🆔 User ID:</b> <code>{user_id}</code>\n\n"
+            f"<i>Select an option below to customize your experience ✨</i>"
         )
        
         await callback_query.edit_message_text(text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
