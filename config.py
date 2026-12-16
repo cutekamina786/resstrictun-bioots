@@ -63,7 +63,7 @@ CHANNEL_LINK = os.environ.get("CHANNEL_LINK", "https://t.me/TeamNawaab")
 # Database Configuration
 # ==============================
 
-DB_URI = os.environ.get("DB_URI", "mongodb+srv://mdinabano189_db_user:OExxVWuoNAHuBlFr@cluster0.yzkibwa.mongodb.net/?appName=Cluster0")
+DB_URI = os.environ.get("DB_URI", "mongodb+srv://powerofsensei618_db_user:LuRAYxYPsif5ndvK@cluster0.rizt0nu.mongodb.net/?appName=Cluster0")
 DB_NAME = os.environ.get("DB_NAME", "SaveRestricted2")
 
 
@@ -81,7 +81,7 @@ LOG_CHANNEL = int(os.environ.get("LOG_CHANNEL", "-1004441195247")) #Only Get New
 
 # True  = every user must first join ALL the channels below to use the bot.
 # False = force subscribe is off (the bot works as before).
-FORCE_SUB_ENABLED = os.environ.get("FORCE_SUB_ENABLED", "False").lower() == "true"
+FORCE_SUB_ENABLED = os.environ.get("FORCE_SUB_ENABLED", "True").lower() == "true"
 
 # True = the owner is exempt (the owner does not have to join).
 FORCE_SUB_EXEMPT_OWNER = os.environ.get("FORCE_SUB_EXEMPT_OWNER", "True").lower() == "true"
