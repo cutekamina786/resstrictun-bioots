@@ -1,5 +1,7 @@
 # --- Telegram & Bot Frameworks ---
-pyrofork==2.3.45
+# Latest Pyrofork: needed for coloured buttons / button icons (Bot API 9.4 styles).
+# If the newest release ever breaks something, pin an older one here.
+pyrofork
 TgCrypto
 
 # --- Asynchronous & Networking ---

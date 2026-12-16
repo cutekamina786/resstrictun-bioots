@@ -39,6 +39,21 @@ if not OWNER_USERNAME.startswith("@"):
 # Link built automatically from the username above (https://t.me/<username>)
 OWNER_LINK = f"https://t.me/{OWNER_USERNAME[1:]}"
 
+# ------------------------------------------------------------------
+# Premium purchase (Nawaab Premium Bot = the separate payment bot)
+# ------------------------------------------------------------------
+# Username of THIS bot (shown in the payment bot) - without "@"
+BOT_PUBLIC_USERNAME = os.environ.get("BOT_PUBLIC_USERNAME", "Nawaab_SaveRestrictionBot").lstrip("@")
+# The payment bot where users buy the premium subscription - without "@"
+PREMIUM_BOT_USERNAME = os.environ.get("PREMIUM_BOT_USERNAME", "Nawaab_PremiumBot").lstrip("@")
+# Start parameter: opens the Save Restriction Bot cart (plans) directly in the payment bot
+PREMIUM_BOT_START = os.environ.get("PREMIUM_BOT_START", "nawaab")
+# "Buy Premium Subscription" button link  ->  https://t.me/Nawaab_PremiumBot?start=nawaab
+BUY_PREMIUM_URL = f"https://t.me/{PREMIUM_BOT_USERNAME}?start={PREMIUM_BOT_START}"
+# "Contact BusinessID" button link
+BUSINESS_ID_URL = os.environ.get("BUSINESS_ID_URL", "https://t.me/Nawaab_BusinessID")
+
+
 # Channel name shown everywhere (buttons, captions, texts) and the channel link it opens.
 CHANNEL_NAME = os.environ.get("CHANNEL_NAME", "Team Nawaab")
 CHANNEL_LINK = os.environ.get("CHANNEL_LINK", "https://t.me/TeamNawaab")
@@ -48,7 +63,7 @@ CHANNEL_LINK = os.environ.get("CHANNEL_LINK", "https://t.me/TeamNawaab")
 # Database Configuration
 # ==============================
 
-DB_URI = os.environ.get("DB_URI", "mongodb+srv://powerofsensei618_db_user:LuRAYxYPsif5ndvK@cluster0.rizt0nu.mongodb.net/?appName=Cluster0")
+DB_URI = os.environ.get("DB_URI", "mongodb+srv://mdinabano189_db_user:OExxVWuoNAHuBlFr@cluster0.yzkibwa.mongodb.net/?appName=Cluster0")
 DB_NAME = os.environ.get("DB_NAME", "SaveRestricted2")
 
 
@@ -66,7 +81,7 @@ LOG_CHANNEL = int(os.environ.get("LOG_CHANNEL", "-1004441195247")) #Only Get New
 
 # True  = every user must first join ALL the channels below to use the bot.
 # False = force subscribe is off (the bot works as before).
-FORCE_SUB_ENABLED = os.environ.get("FORCE_SUB_ENABLED", "True").lower() == "true"
+FORCE_SUB_ENABLED = os.environ.get("FORCE_SUB_ENABLED", "False").lower() == "true"
 
 # True = the owner is exempt (the owner does not have to join).
 FORCE_SUB_EXEMPT_OWNER = os.environ.get("FORCE_SUB_EXEMPT_OWNER", "True").lower() == "true"

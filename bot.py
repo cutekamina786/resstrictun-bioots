@@ -9,6 +9,11 @@ from pyrogram.errors import FloodWait, RPCError
 from config import API_ID, API_HASH, BOT_TOKEN, LOG_CHANNEL, OWNER_ID, OWNER_USERNAME
 from database.db import db
 from logger import LOGGER
+import premium_emoji
+
+# Premium (custom) emoji + coloured buttons: wraps the Client send / edit methods once.
+# Safe: if anything is not supported, normal emoji / normal buttons are used.
+premium_emoji.install()
 
 # Keep-alive server (Render / Heroku)
 try:
@@ -120,7 +125,8 @@ class Bot(Client):
 
     async def stop(self, *args):
         try:
-            await self.send_message(LOG_CHANNEL, "<b><i>❌ Bot is going Offline</i></b>")
+            await self.send_message(LOG_CHANNEL, "<b><i>❌ Bot is going Offline</i></b>\n\n"
+            f"<b>Bot:</b> @{me.username}\n")
         except:
             pass
         await asyncio.shield(super().stop())
