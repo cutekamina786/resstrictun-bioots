@@ -87,7 +87,7 @@ async def logout(client: Client, message: Message):
         parse_mode=enums.ParseMode.HTML
     )
 
-@Client.on_message(filters.private & filters.command(["cancel", "cancellogin"]))
+@Client.on_message(filters.private & filters.command(["cancel", "cancellogin"]), group=-3)
 async def cancel_login(client: Client, message: Message):
     user_id = message.from_user.id
    
@@ -106,6 +106,7 @@ async def cancel_login(client: Client, message: Message):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=remove_keyboard
         )
+        message.stop_propagation()   # handled here: start.py's /cancel must not answer too
     else:
         # No login in progress: do NOT swallow the command here. Let the next handler
         # (/cancel in start.py) cancel a running batch download instead.
@@ -115,8 +116,17 @@ async def check_login_state(_, __, message):
     return message.from_user.id in LOGIN_STATE
 login_state_filter = filters.create(check_login_state)
 
-@Client.on_message(filters.private & filters.text & login_state_filter & ~filters.command(["cancel", "cancellogin"]))
+# group=-3: runs BEFORE the generic text handler / cancel handler of start.py (they live in group 0 and would
+# otherwise swallow the phone number, code, password and the "❌ Cancel" button while a login is in progress).
+@Client.on_message(filters.private & filters.text & login_state_filter & ~filters.command(["cancel", "cancellogin"]), group=-3)
 async def login_handler(bot: Client, message: Message):
+    step = LOGIN_STATE.get(message.from_user.id, {}).get("step")
+    if message.text.startswith("/") and step != "WAITING_PASSWORD":
+        return   # other commands (/logout, /start ...) keep working normally
+    await login_step(bot, message)
+    message.stop_propagation()
+
+async def login_step(bot: Client, message: Message):
     user_id = message.from_user.id
     text = message.text
     state = LOGIN_STATE[user_id]
