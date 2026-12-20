@@ -66,14 +66,14 @@ PREMIUM_EMOJIS = {
     "pray":            {"placeholder": "🙏",  "emoji_id": "4907034366569349685"},
 
     # ── numbers (help steps, plan buttons) ──────────────────────────────────
-    "num_1":           {"placeholder": "1️⃣", "emoji_id": "6068639251371663098"},
-    "num_2":           {"placeholder": "2️⃣", "emoji_id": "6069114592582179528"},
-    "num_3":           {"placeholder": "3️⃣", "emoji_id": "6069000419466551206"},
-    "num_4":           {"placeholder": "4️⃣", "emoji_id": "6069068297129696451"},
-    "num_5":           {"placeholder": "5️⃣", "emoji_id": "6069030535777232645"},
-    "num_6":           {"placeholder": "6️⃣", "emoji_id": "6068602005415273886"},
-    "num_7":           {"placeholder": "7️⃣", "emoji_id": "6068803813043608693"},
-    "num_8":           {"placeholder": "8️⃣", "emoji_id": "6068884622853282961"},
+    "num_1":           {"placeholder": "1️⃣", "emoji_id": "5283035955647764030"},
+    "num_2":           {"placeholder": "2️⃣", "emoji_id": "5283151627706978526"},
+    "num_3":           {"placeholder": "3️⃣", "emoji_id": "5282990540663575973"},
+    "num_4":           {"placeholder": "4️⃣", "emoji_id": "5285244694119340517"},
+    "num_5":           {"placeholder": "5️⃣", "emoji_id": "5283265697743392501"},
+    "num_6":           {"placeholder": "6️⃣", "emoji_id": "5285202732288857814"},
+    "num_7":           {"placeholder": "7️⃣", "emoji_id": "5282823144313213959"},
+    "num_8":           {"placeholder": "8️⃣", "emoji_id": "5282855579906233409"},
 
     # ── status / feedback ───────────────────────────────────────────────────
     "check":           {"placeholder": "✅",  "emoji_id": "5456432998092133477"},
